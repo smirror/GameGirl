@@ -1,140 +1,64 @@
-# Roadmap: GameGirl
+# GameGirl 開発ロードマップ
 
-## Overview
+初代 Game Boy（DMG）の ROM を、**実行結果 → 割り込みからの復帰 → 映像メモリの内容** の順で確かめる。CPU 全命令の完成を待たず、各 ROM に必要な命令を正しいフラグと所要時間のテスト付きで増やす。
 
-GameGirl v1.0 turns the current Rust CLI scaffold into a testable DMG emulator core foundation. The roadmap starts with binary cartridge loading and a Bus-centered memory map, then adds a deliberately staged CPU core, inserts minimal serial/ROM validation before timer work, expands timing/interrupt validation, and finally adds PPU mode/access foundations before any full rendering, audio, CGB, or UI polish.
+[設計方針](PROJECT.md) · [合格条件と要件 ID](REQUIREMENTS.md) · [次の作業](STATE.md)
 
-## Phases
+## v1.0 — 画面なしで検証できる DMG コア
 
-**Phase Numbering:**
-- Integer phases (1, 2, 3): Planned milestone work
-- Decimal phases (2.1, 2.2): Urgent insertions (marked with INSERTED)
+**出発点（Phase 1 完了）**：[CLI](../src/main.rs) はヘッダーを表示し、[Cartridge](../src/cartridge.rs) は ROM-only を受け付ける。[Bus](../src/bus.rs) の基本的な読み書きまで実装済み。まだ命令は実行しない。
 
-Decimal phases appear between their surrounding integers in numeric order.
+- [ ] **Phase 2: Serial ROM** — 自作 ROM がシリアルで合否を返す。
+- [ ] **Phase 3: Timer IRQ** — タイマーで HALT から復帰し、元の処理を続行する。
+- [ ] **Phase 4: LCD timing** — 同梱 ROM が VBlank を待って VRAM を更新し、実機検証用 ROM も合格する。
 
-- [x] **Phase 1: Cartridge and Bus Foundation** - Replace placeholder ROM text loading with binary cartridge parsing and a tested DMG Bus skeleton
-- [ ] **Phase 2: CPU Core Foundation** - Add DMG CPU state, Bus-backed fetch/decode/execute flow, staged initial instruction groups, and cycle reporting
-- [ ] **Phase 2.1: Minimal Serial and ROM Test Harness INSERTED** - Run small ROM fixtures under deterministic limits and capture serial test output
-- [ ] **Phase 3: Timer and Interrupt Foundations** - Model timer registers, interrupt state, delayed `ei`, and interrupt service behavior
-- [ ] **Phase 4: Automated Validation Harness Expansion** - Expand the early ROM harness into reproducible Cargo-based validation against capability-appropriate test ROMs
-- [ ] **Phase 5: PPU Mode Skeleton and Access Rules** - Add cycle-driven PPU mode state, VRAM/OAM access restrictions, and interrupt hooks
+<details>
+<summary>コアの先：画面・操作と互換性は別々に進める</summary>
 
-## Phase Details
+| 目標 | 実装と確認方法 |
+| --- | --- |
+| 最初の画面 | Hello World の背景を 160×144 のバッファに描き、期待画像と比較してからウィンドウに表示する。 |
+| 操作できる DMG | Window、OAM DMA、スプライトの優先順位と行制限、Joypad と入力割り込みを実装し、ROM-only のソフトで入力に応じた画面変化を確認する。 |
+| CPU の互換性 | 描画を待たず MBC1 のバンク切り替えを検証する。同梱の [cpu_instrs](../roms/blargg-gb-tests/cpu_instrs/) は個別版も、[instr_timing](../roms/blargg-gb-tests/instr_timing/) も種別 `0x01`。通常・CB 命令、分岐時間、HALT bug を個別 ROM と単体テストで詰める。 |
+| セーブ | MBC3 / RTC、MBC5 に対応し、バッテリー付き外部 RAM が再起動後に復元されることを確認する。 |
+| 音声 | APU の矩形波 2 系統、波形、ノイズを [dmg_sound](../roms/blargg-gb-tests/dmg_sound/) で検証してから音声出力につなぐ。 |
 
-### Phase 1: Cartridge and Bus Foundation
-**Goal**: User can load ROM bytes into a cartridge representation and exercise a Bus API for core DMG memory ranges.
-**Depends on**: Nothing (first phase)
-**Requirements**: [CART-01, CART-02, CART-03, CART-04, CART-05, BUS-01, BUS-02, BUS-03, BUS-04]
-**UI hint**: no
-**Success Criteria** (what must be TRUE):
-  1. User can run the CLI with a `.gb` path and the program reads binary bytes without UTF-8 assumptions.
-  2. User gets clear errors for missing, unreadable, too-short, or invalid ROM inputs.
-  3. Cartridge header parsing exposes title, type, ROM size, RAM size, and entry/header region data in tests.
-  4. Non-ROM-only cartridge types are parsed far enough to report their type, then fail with `UnsupportedCartridgeType` until MBC support is added.
-  5. Bus read/write tests cover cartridge ROM, WRAM, HRAM, interrupt enable, I/O, and representative unusable ranges.
-**Plans**: 3 plans
+CGB 固有のメモリバンク、パレット、倍速動作は DMG の回帰テストが安定してから扱う。
 
-Plans:
-- [x] 01-01: Replace text ROM loading with binary cartridge loading and CLI errors
-- [x] 01-02: Parse cartridge headers and model ROM-only cartridge reads
-- [x] 01-03: Introduce Bus address routing with focused tests
+</details>
 
-### Phase 2: CPU Core Foundation
-**Goal**: Emulator has a DMG CPU core that fetches through the Bus, starts from documented post-boot state, executes initial instruction groups in staged slices, updates flags, and reports cycles.
-**Depends on**: Phase 1
-**Requirements**: [BOOT-01, CPU-01, CPU-02, CPU-03, CPU-04, CPU-05, CPU-06]
-**UI hint**: no
-**Success Criteria** (what must be TRUE):
-  1. v1.0 starts from documented post-boot DMG state and does not emulate the Nintendo boot ROM.
-  2. CPU fetches opcodes through Bus and advances `PC` by instruction length.
-  3. NOP, HALT/STOP placeholders, basic 8-bit loads, arithmetic/logical helpers, and control-flow/stack helpers are implemented through small plan slices with targeted unit tests.
-  4. Each implemented instruction reports elapsed machine cycles for downstream device timing.
-  5. CB-prefixed opcodes are either represented by a clear skeleton or explicitly deferred with deterministic unsupported behavior.
-**Plans**: 5 plans
+## 各段階の完了条件
 
-Plans:
-- [ ] 02-01: Add CPU registers, flags, boot defaults, and fetch skeleton
-- [ ] 02-02: Implement NOP, HALT/STOP placeholders, and basic 8-bit loads
-- [ ] 02-03: Implement INC/DEC/ADD/SUB/AND/OR/XOR/CP with flag tests
-- [ ] 02-04: Implement JP/JR/CALL/RET/RST and stack helpers
-- [ ] 02-05: Add CB-prefix skeleton or explicit CB deferral plus cycle-returning step behavior
+### Phase 2: Serial ROM
 
-### Phase 2.1: Minimal Serial and ROM Test Harness INSERTED
-**Goal**: Emulator can run small ROM fixtures under a deterministic step limit and collect serial test output.
+**Goal**: テストから本物の命令列を実行し、誤動作と無限ループを区別できるようにする。
+
+**Requirements**: [BOOT-01, CPU-01, CPU-02, CPU-03, CPU-06, SERIAL-01, TEST-02, TEST-03]
+
+**Success Criteria**:
+1. `0x0100` からジャンプし、`LD` と `LDH` で `SB` / `SC` に書く小さな ROM-only の `.gb` を `cargo test` で実行できる。タイマーや LCD は不要。
+2. `PASS\n` だけが合格。`FAIL\n`、未実装命令、終了しないループを別々の失敗として再現できる。
+
+### Phase 3: Timer IRQ
+
+**Goal**: CPU が命令を実行していない間も、同じ時計でタイマーと割り込みが進むことを示す。
+
 **Depends on**: Phase 2
-**Requirements**: [SERIAL-01, TEST-02, TEST-03]
-**UI hint**: no
-**Success Criteria** (what must be TRUE):
-  1. Harness can load a checked-in `.gb` fixture through the cartridge and Bus path.
-  2. Emulator can run until timeout or an explicit pass/fail signal, and timeout is reported as failure.
-  3. Serial output via `SB` (`0xFF01`) and `SC` (`0xFF02`) is captured into a test buffer when a test transfer is requested.
-  4. At least one tiny custom ROM or capability-appropriate known test ROM fixture runs deterministically.
-**Plans**: 2 plans
 
-Plans:
-- [ ] 02.1-01: Add minimal serial transfer register handling for ROM test output
-- [ ] 02.1-02: Build deterministic ROM step harness and first fixture assertion
+**Requirements**: [CPU-04, CPU-05, TIME-01, TIME-02, TIME-03, INT-01, INT-02]
 
-### Phase 3: Timer and Interrupt Foundations
-**Goal**: Emulator can advance timer state from CPU cycles and service enabled DMG interrupts through shared `IE`/`IF`/`IME` behavior.
-**Depends on**: Phase 2.1
-**Requirements**: [TIME-01, TIME-02, TIME-03, INT-01, INT-02]
-**UI hint**: no
-**Success Criteria** (what must be TRUE):
-  1. Timer tests show `DIV`, `TIMA`, `TMA`, and `TAC` behavior driven by an internal system counter.
-  2. `DIV` and `TAC` writes can trigger documented timer edge effects.
-  3. `TIMA` overflow reload and timer interrupt request timing are covered by tests.
-  4. CPU interrupt tests cover `IE`, `IF`, `IME`, delayed `ei`, vector jumps, `PC` push, and request clearing.
-**Plans**: 3 plans
+**Success Criteria**:
+1. 自作 ROM がタイマー割り込みだけを許可して HALT し、割り込み先 `0x0050` で WRAM を更新する。`RETI` 後に更新値と復帰を確認して初めて `PASS\n` を送る。
+2. 同じ ROM でタイマーだけを止めると復帰しない。実時間ではなく、経過 M-cycle 数の上限で検出できる。
 
-Plans:
-- [ ] 03-01: Implement timer registers with internal counter and edge behavior
-- [ ] 03-02: Implement interrupt registers, delayed `ei`, and interrupt service flow
-- [ ] 03-03: Integrate CPU cycles with timer/interrupt progression and tests
+### Phase 4: LCD timing
 
-### Phase 4: Automated Validation Harness Expansion
-**Goal**: User can run reproducible Cargo tests that expand the early ROM harness into capability-appropriate blargg/mooneye validation with deterministic pass/fail reporting.
+**Goal**: 画素を描く前に、LCD の進行とメモリアクセスの制約を ROM から検証する。
+
 **Depends on**: Phase 3
-**Requirements**: [TEST-01, TEST-03, TEST-04]
-**UI hint**: no
-**Success Criteria** (what must be TRUE):
-  1. Cargo tests cover cartridge parsing, Bus routing, CPU flags/instructions, timer behavior, and interrupt behavior introduced so far.
-  2. The ROM harness can load and run at least one checked-in blargg or mooneye ROM matched to the implemented CPU/timer/interrupt capability.
-  3. The harness documents and asserts its pass/fail signal, such as serial output or debug-break behavior.
-  4. Test ROM selection is documented so unsupported subsystems do not masquerade as emulator failures.
-**Plans**: 2 plans
 
-Plans:
-- [ ] 04-01: Consolidate unit/integration coverage for v1 core behavior
-- [ ] 04-02: Expand ROM harness with capability-gated blargg/mooneye pass/fail reporting
+**Requirements**: [PPU-01, PPU-02, PPU-03, TEST-01, TEST-04]
 
-### Phase 5: PPU Mode Skeleton and Access Rules
-**Goal**: Emulator has enough PPU timing state for Bus access restrictions and interrupt hooks, without committing to full pixel rendering yet.
-**Depends on**: Phase 4
-**Requirements**: [PPU-01, PPU-02, PPU-03]
-**UI hint**: no
-**Success Criteria** (what must be TRUE):
-  1. PPU state advances dot, LY, and mode values from elapsed CPU cycles.
-  2. Bus read/write tests enforce VRAM and OAM access restrictions based on PPU mode.
-  3. PPU mode transitions can request VBlank and LCD-related interrupts through the shared interrupt path.
-  4. Rendering, audio, CGB, and host UI remain explicitly deferred.
-**Plans**: 3 plans
-
-Plans:
-- [ ] 05-01: Add PPU mode/dot/LY state machine skeleton
-- [ ] 05-02: Enforce VRAM/OAM access restrictions through Bus tests
-- [ ] 05-03: Connect PPU mode transitions to interrupt request hooks
-
-## Progress
-
-**Execution Order:**
-Phases execute in numeric order: 1 -> 2 -> 2.1 -> 3 -> 4 -> 5
-
-| Phase | Plans Complete | Status | Completed |
-|-------|----------------|--------|-----------|
-| 1. Cartridge and Bus Foundation | 3/3 | Complete | 2026-05-02 |
-| 2. CPU Core Foundation | 0/5 | Ready to plan | - |
-| 2.1 Minimal Serial and ROM Test Harness INSERTED | 0/2 | Not started | - |
-| 3. Timer and Interrupt Foundations | 0/3 | Not started | - |
-| 4. Automated Validation Harness Expansion | 0/2 | Not started | - |
-| 5. PPU Mode Skeleton and Access Rules | 0/3 | Not started | - |
+**Success Criteria**:
+1. [Hello World](../roms/hello-world/hello-world.gb) が [VBlank 待ち](../roms/hello-world/hello-world.asm#L14-L58)を抜け、LCD を止めてタイルとマップを転送し、再開して `Done` に達する。VRAM の `0x9000` と `0x9800` からそれぞれ `0x460`、`0x240` バイトを ROM の転送元と比較する。画面表示はまだ不要。
+2. [mooneye `reg_f.gb`](../roms/mooneye/acceptance/bits/reg_f.gb) が[結果通知](../roms/mooneye/acceptance/bits/reg_f.sym#L78-L92)の `LD B,B` に達し、`B,C,D,E,H,L` が `03,05,08,0D,15,22`（16 進）なら合格。全て `42` なら失敗。終了処理にも LY 待ちがあるため、この段階で実行する。

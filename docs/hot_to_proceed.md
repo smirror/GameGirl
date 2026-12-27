@@ -1,7 +1,6 @@
 # ゲームボーイ実装の進め方
 
-このドキュメントは、[README.md](../README.md) にある参照資料と実装例を起点に、
-Game Boy エミュレータ実装をどう進めるかを整理したものです。
+実装順と完了条件は[開発ロードマップ](../.planning/ROADMAP.md)で管理します。ここでは仕様の調べ方と、テスト ROM が動かないときの確認方法をまとめます。
 
 ## 1. 先に読む資料
 
@@ -13,7 +12,7 @@ Game Boy エミュレータ実装をどう進めるかを整理したもので�
 - [Gameboy CPU (LR35902) instruction set](http://www.pastraiser.com/cpu/gameboy/gameboy_opcodes.html)
   - 命令デコーダを作るときの一覧表として便利。ただし一部のクロック数は誤りがあるので、他資料で確認する。
 - [Game Boy CPU Manual](http://marc.rawer.de/Gameboy/Docs/GBCPUman.pdf)
-  - 各命令の詳しい動作やフラグ更新条件を確認する用途で使う。
+  - 各命令の動作やフラグ更新条件を調べる。DAA など説明が足りない命令は、他の資料と実機テストの結果も照合する。
 - [Game Boy Programming Manual](https://web.archive.org/web/20150513170240/http://www.chrisantonellis.com:80/files/gameboy/gb-programming-manual.pdf)
   - 公式寄りの資料として、レジスタや周辺機能の挙動確認に役立つ。
 - [Game Boy: Complete Technical Reference](https://gekkio.fi/files/gb-docs/gbctr.pdf)
@@ -27,8 +26,7 @@ Game Boy エミュレータ実装をどう進めるかを整理したもので�
 
 ## 2. 参考にする実装
 
-README にまとまっている既存実装は、設計の比較対象として一度眺めておくとよいです。
-特に「Bus をどう切るか」「CPU と周辺機器の依存をどう持たせるか」を見る価値があります。
+既存実装は、Bus の責務や CPU と周辺機器の連携を比較するときに参照します。
 
 ### 2.1. Rust
 - [tanakh/tgbr](https://github.com/tanakh/tgbr)
@@ -50,56 +48,16 @@ README にまとまっている既存実装は、設計の比較対象として�
 - [mooneye](../roms/mooneye/)
   - blargg だけでは拾いきれない細かなハードウェア挙動の検証に使う。
 
-テスト ROM は仕様書より信頼できる場面があります。実装中に資料同士で記述が食い違ったら、
-まずテスト ROM の結果を基準に確認する方が堅いです。
+テスト ROM が止まった場合は、命令の不具合と決めつけずに次の順で確認します。
 
-## 4. 実装方針
+1. **起動できるか**：対象機種とヘッダーの `0x0147`（カートリッジ種別）を確認します。ファイルサイズだけでは必要なバンク制御を判断できません。
+2. **どこで待っているか**：最後の PC をソースや `.sym` のラベルと照合します。例えば [Hello World](../roms/hello-world/hello-world.asm#L14-L18) は描画データを書き込む前に LY を読み続けます。
+3. **何が合格の印か**：シリアル出力、レジスタの並び、メモリの内容など ROM ごとの通知方法を確認します。ループへの到達だけで合格とは判定しません。
+4. **何を直すか**：差が出た命令やデバイスの動作を小さな単体テストに切り出し、修正後に同じ ROM で確認します。
 
-- Bus を中心に据えて、CPU / PPU / Timer / Joypad / Cartridge を疎結合にする。
-- 単体テストしやすいように、レジスタ操作・命令実行・メモリアクセスを小さく分離する。
-- CPU の命令実装を先に固め、その後にタイマ・割り込み・PPU を積み上げる。
-- 仕様を読むだけで確定しない部分は、既存実装とテスト ROM の両方で裏を取る。
+## 4. 参考ブログ
 
-## 5. 実装のロードマップ
-
-### 5.1. メモリバス (Bus) とメモリ
-- [ ] メモリアドレスマップを定義する
-- [ ] 16-bit address / 8-bit data の read/write インターフェースを作る
-- [ ] CPU から各デバイスへ Bus 経由でアクセスできるようにする
-
-### 5.2. CPU (LR35902)
-- [ ] レジスタ `A, B, C, D, E, H, L, F, SP, PC` を定義する
-- [ ] 命令フェッチ、デコード、実行の流れを実装する
-- [ ] Load / Arithmetic / Bit / Jump / Call / Return を順に実装する
-- [ ] [cpu_instrs](../roms/blargg-gb-tests/cpu_instrs/) で命令実装を検証する
-
-### 5.3. タイマと割り込み
-- [ ] `DIV`, `TIMA`, `TMA`, `TAC` を実装する
-- [ ] `IF`, `IE`, `IME` を含む割り込み制御を実装する
-- [ ] [instr_timing](../roms/blargg-gb-tests/instr_timing/) でクロック精度を確認する
-
-### 5.4. PPU
-- [ ] Background の描画を実装する
-- [ ] Window の描画を実装する
-- [ ] Sprite / OAM の描画を実装する
-- [ ] VRAM / OAM のアクセス制御を実装する
-- [ ] Mode 0-3 と VBlank 割り込みを実装する
-
-### 5.5. 入力 (Joypad)
-- [ ] 十字キー、A、B、Select、Start の状態管理を実装する
-- [ ] 入力変化に伴う割り込みを実装する
-
-### 5.6. カートリッジ (MBC)
-- [ ] MBC0, MBC1, MBC3 など主要 MBC を実装する
-- [ ] 外部 RAM の保存と読み込みを実装する
-
-### 5.7. APU
-- [ ] Pulse 1 / Pulse 2 / Wave / Noise を順に実装する
-- [ ] オーディオ出力に接続する
-
-## 6. 参考ブログ
-
-README にまとまっているブログは、詰まりやすいポイントの当たりを付けるのに向いています。
+実装時につまずきやすい点を調べるための開発記事です。
 
 - [ゲームボーイのエミュレータを自作した話](https://keichi.dev/post/write-yourself-a-game-boy-emulator/)
 - [ゲームボーイを作る（１）](https://www.tech-diningyo.info/entry/2021/07/10/222140)

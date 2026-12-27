@@ -1,7 +1,6 @@
 # Game Boy 仕様まとめ
 
-`docs/hot_to_proceed.md` の「1. 先に読む資料」を実際に読んだうえで、
-DMG 向けエミュレータ実装に必要な仕様を絞って整理したメモです。
+[参考資料](hot_to_proceed.md) から、初代 Game Boy（DMG）の実装に必要な仕様をまとめました。実装順と検証対象は[開発ロードマップ](../.planning/ROADMAP.md)を参照してください。
 
 ## 1. 前提
 
@@ -150,18 +149,7 @@ Timer は後から直すと CPU テスト全体に波及するので、最初か
 - 同時に保持できる OBJ は最大 40
 - 1 scanline に描画できる OBJ は最大 10
 
-## 7. 実装時の優先順位
-
-仕様を読んだうえで、最初の実装優先順位は次でよいです。
-
-1. DMG のメモリマップを固定値で作る
-2. CPU レジスタ、命令 fetch/decode/execute を作る
-3. `IE` / `IF` / `IME` と timer をつなぐ
-4. PPU の mode 遷移だけ先に作る
-5. VRAM/OAM アクセス制約を反映する
-6. その後に背景描画、sprite 描画、MBC へ進む
-
-## 8. ソースの使い分け
+## 7. ソースの使い分け
 
 - `Pan Docs`
   - まず最優先で見る基準資料。メモリマップ、割り込み、PPU、タイマの仕様確認に使う。
@@ -172,7 +160,7 @@ Timer は後から直すと CPU テスト全体に波及するので、最初か
 - `Game Boy CPU Manual`
   - 命令ごとの動作確認の補助に使う。ただし最終判断は `Pan Docs` とテスト ROM を優先する。
 
-## 9. 参考元
+## 8. 参考元
 
 - [Pan Docs: Memory Map](https://gbdev.io/pandocs/Memory_Map.html)
 - [Pan Docs: CPU Registers and Flags](https://gbdev.io/pandocs/CPU_Registers_and_Flags.html)
