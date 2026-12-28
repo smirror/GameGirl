@@ -120,6 +120,11 @@ impl Ppu {
         }
     }
 
+    // Only the CPU's OAM port is gated by modes 2 and 3.
+    pub(crate) fn dma_write(&mut self, offset: u8, value: u8) {
+        self.oam[usize::from(offset)] = value;
+    }
+
     fn oam_accessible(&self) -> bool {
         matches!(self.mode(), Mode::HBlank | Mode::VBlank)
     }

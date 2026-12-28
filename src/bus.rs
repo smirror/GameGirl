@@ -1,4 +1,5 @@
 use crate::cartridge::Cartridge;
+use crate::dma::OamDma;
 use crate::ppu::Ppu;
 use crate::serial::Serial;
 use crate::timer::Timer;
@@ -12,6 +13,8 @@ pub struct Bus {
     cartridge: Cartridge,
     wram: [u8; WRAM_SIZE],
     ppu: Ppu,
+    dma: OamDma,
+    dma_bus: Option<(u16, u8)>,
     io_registers: [u8; IO_SIZE],
     hram: [u8; HRAM_SIZE],
     interrupt_enable: u8,
@@ -29,6 +32,8 @@ impl Bus {
             cartridge,
             wram: [0; WRAM_SIZE],
             ppu: Ppu::after_boot(),
+            dma: OamDma::after_boot(),
+            dma_bus: None,
             io_registers: [0; IO_SIZE],
             hram: [0; HRAM_SIZE],
             interrupt_enable: 0,
@@ -72,6 +77,11 @@ impl Bus {
     fn advance(&mut self, tac_write: Option<u8>) {
         self.m_cycles = self.m_cycles.wrapping_add(1);
         self.interrupt_flags |= self.ppu.tick();
+        self.dma_bus = self.dma.tick().map(|source| {
+            let byte = self.read_mapped(source);
+            self.ppu.dma_write(source as u8, byte);
+            (source, byte)
+        });
         if self.timer.tick(tac_write) {
             self.interrupt_flags |= 1 << 2;
         }
@@ -85,7 +95,25 @@ impl Bus {
         }
     }
 
+    // OAM is inaccessible during a transfer. On the occupied source bus
+    // the CPU sees the DMA byte. DMG WRAM and cartridge share a bus; VRAM
+    // is separate (mooneye call_timing fetches from WRAM during VRAM DMA).
+    fn dma_conflict(&self, addr: u16) -> Option<u8> {
+        let (source, byte) = self.dma_bus?;
+        let vram = 0x8000..=0x9FFF;
+        match addr {
+            0xFE00..=0xFE9F => Some(0xFF),
+            0x0000..=0xFDFF if vram.contains(&addr) == vram.contains(&source) => Some(byte),
+            _ => None,
+        }
+    }
+
     pub fn read8(&self, addr: u16) -> u8 {
+        self.dma_conflict(addr)
+            .unwrap_or_else(|| self.read_mapped(addr))
+    }
+
+    fn read_mapped(&self, addr: u16) -> u8 {
         match addr {
             0x0000..=0x7FFF => self.cartridge.read_rom(addr),
             0xC000..=0xDFFF => self.wram[wram_index(addr)],
@@ -98,6 +126,7 @@ impl Bus {
             0xFF02 => self.serial.control(),
             0xFF04..=0xFF07 => self.timer.read(addr),
             0xFF0F => self.interrupt_flags | 0xE0,
+            0xFF46 => self.dma.page(),
             0xFF00..=0xFF7F => self.io_registers[io_index(addr)],
             0xFF80..=0xFFFE => self.hram[hram_index(addr)],
             0xFFFF => self.interrupt_enable,
@@ -106,6 +135,9 @@ impl Bus {
     }
 
     pub fn write8(&mut self, addr: u16, value: u8) {
+        if self.dma_conflict(addr).is_some() {
+            return;
+        }
         match addr {
             0x0000..=0x7FFF => self.cartridge.write_rom(addr, value),
             0xC000..=0xDFFF => self.wram[wram_index(addr)] = value,
@@ -123,6 +155,7 @@ impl Bus {
             }
             0xFF04..=0xFF07 => self.timer.write(addr, value),
             0xFF0F => self.interrupt_flags = value & 0x1F,
+            0xFF46 => self.dma.start(value),
             0xFF00..=0xFF7F => self.io_registers[io_index(addr)] = value,
             0xFF80..=0xFFFE => self.hram[hram_index(addr)] = value,
             0xFFFF => self.interrupt_enable = value,
@@ -300,6 +333,34 @@ mod tests {
         assert_eq!(bus.cpu_read(0xFE00), 0x12);
         bus.cpu_write(0xFE00, 0xBC);
         assert_eq!(bus.cpu_read(0xFE00), 0xBC);
+    }
+
+    #[test]
+    fn dma_copies_one_byte_per_cycle_and_releases_oam_after_the_last_byte() {
+        let mut bus = bus();
+        bus.write8(0xFF40, 0);
+        for i in 0..160 {
+            bus.write8(0xC000 + i, i as u8 + 1);
+        }
+        bus.cpu_write(0xFF46, 0xC0);
+        assert_eq!(bus.read8(0xFF46), 0xC0);
+        assert_eq!(bus.cpu_read(0xFE00), 0); // Start delay.
+        assert_eq!(bus.cpu_read(0xFE00), 0xFF);
+        assert_eq!(bus.cpu_read(0x0000), 2); // Same bus as WRAM.
+        bus.cpu_write(0xC005, 0);
+        bus.cpu_write(0xFE00, 0);
+        bus.cpu_write(0xFF80, 0xAB);
+        assert_eq!(bus.cpu_read(0xFF80), 0xAB);
+        for _ in 6..160 {
+            bus.idle();
+        }
+        assert_eq!(bus.m_cycles, 162);
+        assert_eq!(bus.read8(0xFE9F), 0xFF);
+        assert_eq!(bus.cpu_read(0xFE9F), 160);
+        assert_eq!(bus.read8(0xC005), 6);
+        for i in 0..160 {
+            assert_eq!(bus.read8(0xFE00 + i), i as u8 + 1);
+        }
     }
 
     #[test]

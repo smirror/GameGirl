@@ -21,6 +21,8 @@ Run `cargo run -- --test-rom roms/serial/pass.gb 6000` to execute the [post-boot
 
 `cargo test --test lcd_rom` checks both complete VRAM transfers in Hello World, not rendered pixels. For each selected mooneye ROM it finds `quit@serial_dump` in the corresponding `.sym`, executes `LD B,B`, and verifies BC, DE and HL. A deliberately changed input to `bits/reg_f` must produce the failure signature. Host-side budgets are measured in M-cycles, not wall time. The [independent instruction comparison](ja/TESTING.md) used a flat memory bus, not hardware.
 
+The mooneye selection contains 46 ROMs: `bits/reg_f`, 13 timer cases, 13 CPU/interrupt cases, 5 OAM DMA cases and 14 instruction bus timing cases. The last group uses the point at which DMA releases OAM to distinguish neighboring CPU cycles. `oam_dma/sources-GS` requires MBC5 and is not included.
+
 ## Running Tests
 
 Run everything:

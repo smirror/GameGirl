@@ -146,6 +146,42 @@ fn mooneye_timer_acceptance() {
 }
 
 #[test]
+fn mooneye_oam_dma_acceptance() {
+    for name in [
+        "oam_dma/basic",
+        "oam_dma/reg_read",
+        "oam_dma_start",
+        "oam_dma_restart",
+        "oam_dma_timing",
+    ] {
+        check_mooneye(name);
+    }
+}
+
+#[test]
+fn mooneye_instruction_bus_timing() {
+    // These programs align an operand or stack access with DMA releasing OAM.
+    for name in [
+        "add_sp_e_timing",
+        "call_cc_timing",
+        "call_cc_timing2",
+        "call_timing",
+        "call_timing2",
+        "jp_cc_timing",
+        "jp_timing",
+        "ld_hl_sp_e_timing",
+        "pop_timing",
+        "push_timing",
+        "ret_cc_timing",
+        "ret_timing",
+        "reti_timing",
+        "rst_timing",
+    ] {
+        check_mooneye(name);
+    }
+}
+
+#[test]
 fn mooneye_cpu_and_interrupt_acceptance() {
     for name in [
         "instr/daa",

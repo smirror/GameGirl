@@ -9,7 +9,7 @@ CLI ── ヘッダー表示 ──► CartridgeHeader / Cartridge
  └── --test-rom ──────► GameBoy { Cpu, Bus }
          ▲                  │    ├── Cartridge
          │                  │    ├── RAM / I/O / IE / IF
-         │                  │    ├── Timer / PPU
+         │                  │    ├── Timer / PPU / OAM DMA
        判定 ◄── Step ────────┘    └── Serial
 ```
 
@@ -34,6 +34,12 @@ CLI ── ヘッダー表示 ──► CartridgeHeader / Cartridge
 [PPU](../../src/ppu.rs) が LCDC、STAT、LY、LYC、VRAM、OAM を所有します。1 M-cycle で 4 dots、1 行は 456 dots です。表示期間は OAM 検索を 80 dots、転送を 172 dots 固定とし、残りを HBlank とします。CPU は Mode 2・3 で OAM、Mode 3 で VRAM にアクセスできません。LCD を止めると走査位置はリセットされ、メモリは保持されます。
 
 全 154 行のうち 144 行目の開始時に VBlank を要求します。STAT は有効なモード条件と LY=LYC 条件をまとめ、信号が 0 から 1 になるときだけ割り込みを要求します。
+
+## OAM DMA
+
+`FF46` への書き込みで [DMA](../../src/dma.rs) の転送元ページを選択します。準備に 1 M-cycle を使い、その後は CPU と同じ時計で 1 M-cycle に 1 バイトずつ、計 160 バイトを OAM に転送します。転送中の再指定では準備中も旧ページの転送を続けます。
+
+転送中の CPU は OAM にアクセスできず、転送元と同じバスからは転送中の値を読みます。VRAM のバスと、カートリッジ・WRAM のバスは別です。画素の取り出しとの競合は未検証です。
 
 ## シリアル
 

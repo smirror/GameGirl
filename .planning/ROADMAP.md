@@ -18,7 +18,7 @@
 | 目標 | 実装と確認方法 |
 | --- | --- |
 | 最初の画面 | Hello World の背景を 160×144 のバッファに描き、期待画像と比較してからウィンドウに表示する。 |
-| 操作できる DMG | Window、OAM DMA、スプライトの優先順位と行制限、Joypad と入力割り込みを実装し、ROM-only のソフトで入力に応じた画面変化を確認する。 |
+| 操作できる DMG | [OAM DMA](../src/dma.rs) の転送と開始・再開始タイミングは検証済み。Window、スプライトの優先順位と行制限、Joypad と入力割り込みを実装し、ROM-only のソフトで入力に応じた画面変化を確認する。 |
 | CPU の互換性 | 描画を待たず MBC1 のバンク切り替えを検証する。同梱の [cpu_instrs](../roms/blargg-gb-tests/cpu_instrs/) は個別版も、[instr_timing](../roms/blargg-gb-tests/instr_timing/) も種別 `0x01`。通常・CB 命令、分岐時間、HALT bug を個別 ROM と単体テストで詰める。 |
 | 通信・周辺機器 | [接続口の設計比較](../docs/dmg_core_design.md)をもとに、未接続、2 台の通信、プリンタ初期化を同じ本体で試す。カメラや振動は通信ポートではなく Cartridge 側で扱う。 |
 | セーブ | MBC3 / RTC、MBC5 に対応し、バッテリー付き外部 RAM が再起動後に復元されることを確認する。 |

@@ -9,7 +9,7 @@ CLI ── inspect ──────► CartridgeHeader / Cartridge
  └── --test-rom ─────► GameBoy { Cpu, Bus }
          ▲                 │    ├── Cartridge
          │                 │    ├── RAM / I/O / IE / IF
-         │                 │    ├── Timer / PPU
+         │                 │    ├── Timer / PPU / OAM DMA
        verdict ◄── Step ───┘    └── Serial
 ```
 
@@ -32,6 +32,10 @@ The [Bus](../src/bus.rs) advances one M-cycle per CPU read, write or idle cycle.
 ## LCD timing
 
 The [PPU](../src/ppu.rs) owns LCDC, STAT, LY, LYC, VRAM and OAM. Every M-cycle advances four dots. A 456-dot line uses 80 dots for OAM scan and a fixed 172 for transfer, then HBlank. CPU access to OAM is blocked in modes 2 and 3; VRAM is blocked only in mode 3. VBlank starts at line 144 of 154. Enabled STAT sources share one rising edge detector. Turning the LCD off resets the scan but preserves memory.
+
+## OAM DMA
+
+Writing FF46 selects a source page for [DMA](../src/dma.rs). After one setup M-cycle the controller copies 160 bytes to OAM, one per M-cycle, without advancing the clock a second time. Restarting DMA lets the old transfer continue through the setup cycle. During the copy the CPU cannot use OAM, and reads on the occupied source bus see the transferred byte. VRAM uses a separate bus from cartridge and WRAM. This model does not cover pixel-fetch conflicts.
 
 ## Serial port
 
