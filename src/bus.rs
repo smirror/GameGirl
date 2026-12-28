@@ -1,9 +1,9 @@
 use crate::cartridge::Cartridge;
+use crate::ppu::Ppu;
 use crate::serial::Serial;
 use crate::timer::Timer;
 
 const WRAM_SIZE: usize = 0x2000;
-const OAM_SIZE: usize = 0xA0;
 const IO_SIZE: usize = 0x80;
 const HRAM_SIZE: usize = 0x7F;
 const SERIAL_PERIOD_M: u64 = 128; // 4,194,304 T/s ÷ 8,192 bits/s ÷ 4 T/M
@@ -11,7 +11,7 @@ const SERIAL_PERIOD_M: u64 = 128; // 4,194,304 T/s ÷ 8,192 bits/s ÷ 4 T/M
 pub struct Bus {
     cartridge: Cartridge,
     wram: [u8; WRAM_SIZE],
-    oam: [u8; OAM_SIZE],
+    ppu: Ppu,
     io_registers: [u8; IO_SIZE],
     hram: [u8; HRAM_SIZE],
     interrupt_enable: u8,
@@ -28,7 +28,7 @@ impl Bus {
         Self {
             cartridge,
             wram: [0; WRAM_SIZE],
-            oam: [0; OAM_SIZE],
+            ppu: Ppu::after_boot(),
             io_registers: [0; IO_SIZE],
             hram: [0; HRAM_SIZE],
             interrupt_enable: 0,
@@ -56,13 +56,23 @@ impl Bus {
     }
 
     pub(crate) fn cpu_write(&mut self, addr: u16, value: u8) {
-        self.idle();
-        self.write8(addr, value);
+        if addr == 0xFF07 {
+            // TAC gates the divider during the write cycle, not after it.
+            self.advance(Some(value));
+        } else {
+            self.idle();
+            self.write8(addr, value);
+        }
     }
 
     pub(crate) fn idle(&mut self) {
+        self.advance(None);
+    }
+
+    fn advance(&mut self, tac_write: Option<u8>) {
         self.m_cycles = self.m_cycles.wrapping_add(1);
-        if self.timer.tick() {
+        self.interrupt_flags |= self.ppu.tick();
+        if self.timer.tick(tac_write) {
             self.interrupt_flags |= 1 << 2;
         }
         // Start the free-running divider at our post-boot epoch. Its hardware
@@ -80,7 +90,9 @@ impl Bus {
             0x0000..=0x7FFF => self.cartridge.read_rom(addr),
             0xC000..=0xDFFF => self.wram[wram_index(addr)],
             0xE000..=0xFDFF => self.wram[echo_wram_index(addr)],
-            0xFE00..=0xFE9F => self.oam[oam_index(addr)],
+            0x8000..=0x9FFF | 0xFE00..=0xFE9F | 0xFF40 | 0xFF41 | 0xFF44 | 0xFF45 => {
+                self.ppu.read(addr)
+            }
             0xFEA0..=0xFEFF => 0xFF,
             0xFF01 => self.serial.data(),
             0xFF02 => self.serial.control(),
@@ -98,7 +110,9 @@ impl Bus {
             0x0000..=0x7FFF => self.cartridge.write_rom(addr, value),
             0xC000..=0xDFFF => self.wram[wram_index(addr)] = value,
             0xE000..=0xFDFF => self.wram[echo_wram_index(addr)] = value,
-            0xFE00..=0xFE9F => self.oam[oam_index(addr)] = value,
+            0x8000..=0x9FFF | 0xFE00..=0xFE9F | 0xFF40 | 0xFF41 | 0xFF44 | 0xFF45 => {
+                self.interrupt_flags |= self.ppu.write(addr, value);
+            }
             0xFEA0..=0xFEFF => {}
             0xFF01 => self.serial.set_data(value),
             0xFF02 => {
@@ -123,10 +137,6 @@ fn wram_index(addr: u16) -> usize {
 
 fn echo_wram_index(addr: u16) -> usize {
     usize::from(addr - 0xE000) % WRAM_SIZE
-}
-
-fn oam_index(addr: u16) -> usize {
-    usize::from(addr - 0xFE00)
 }
 
 fn io_index(addr: u16) -> usize {
@@ -181,8 +191,9 @@ mod tests {
     }
 
     #[test]
-    fn oam_placeholder_range_is_writable() {
+    fn oam_range_is_writable_with_lcd_off() {
         let mut bus = bus();
+        bus.write8(0xFF40, 0);
 
         bus.write8(0xFE00, 0x12);
         bus.write8(0xFE9F, 0x34);
@@ -266,13 +277,55 @@ mod tests {
     }
 
     #[test]
+    fn cpu_access_is_decided_at_the_end_of_its_bus_cycle() {
+        let mut bus = bus();
+        bus.write8(0xFF40, 0);
+        bus.write8(0xFE00, 0x12);
+        bus.write8(0xFF40, 0x91);
+        bus.cpu_write(0x8000, 0x34); // Mode 2: VRAM only.
+        bus.cpu_write(0xFE00, 0x56);
+        assert_eq!(bus.cpu_read(0xFE00), 0xFF);
+        for _ in 3..18 {
+            bus.idle();
+        }
+        assert_eq!(bus.cpu_read(0x8000), 0x34);
+        assert_eq!(bus.cpu_read(0x8000), 0xFF); // Dot 80 enters mode 3.
+        assert_eq!(bus.cpu_read(0xFE00), 0xFF);
+        bus.cpu_write(0x8000, 0x78);
+        bus.cpu_write(0xFE00, 0x9A);
+        for _ in 23..62 {
+            bus.idle();
+        }
+        assert_eq!(bus.cpu_read(0x8000), 0x34); // Dot 252 enters HBlank.
+        assert_eq!(bus.cpu_read(0xFE00), 0x12);
+        bus.cpu_write(0xFE00, 0xBC);
+        assert_eq!(bus.cpu_read(0xFE00), 0xBC);
+    }
+
+    #[test]
+    fn vblank_and_stat_merge_with_pending_requests_and_do_not_repeat() {
+        let mut bus = bus();
+        bus.write8(0xFF0F, 0x0C);
+        bus.write8(0xFF41, 0x10);
+        for _ in 1..(144 * 114) {
+            bus.idle();
+        }
+        assert_eq!(bus.read8(0xFF0F), 0xEC);
+        bus.idle();
+        assert_eq!(bus.read8(0xFF44), 144);
+        assert_eq!(bus.read8(0xFF0F), 0xEF);
+        bus.write8(0xFF0F, 0);
+        bus.idle();
+        assert_eq!(bus.read8(0xFF0F), 0xE0);
+        bus.write8(0xFF41, 0x40);
+        bus.write8(0xFF45, 144);
+        assert_eq!(bus.read8(0xFF0F), 0xE2);
+    }
+
+    #[test]
     fn unmapped_ranges_read_ff_and_ignore_writes() {
         let mut bus = bus();
-
-        bus.write8(0x8000, 0x12);
         bus.write8(0xA000, 0x34);
-
-        assert_eq!(bus.read8(0x8000), 0xFF);
         assert_eq!(bus.read8(0xA000), 0xFF);
     }
 }

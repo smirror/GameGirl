@@ -10,7 +10,7 @@
 
 - [x] **Phase 2: Serial ROM** — 自作 ROM がシリアルで合否を返す。
 - [x] **Phase 3: Timer IRQ** — タイマーで HALT から復帰し、元の処理を続行する。
-- [ ] **Phase 4: LCD timing** — 同梱 ROM が VBlank を待って VRAM を更新し、実機検証用 ROM も合格する。
+- [x] **Phase 4: LCD timing** — [同梱 ROM のテスト](../tests/lcd_rom.rs)で VBlank 待ち、VRAM の更新、mooneye の成功通知を検証する。
 
 <details>
 <summary>コアの先：画面・操作と互換性は別々に進める</summary>

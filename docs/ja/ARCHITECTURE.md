@@ -8,17 +8,18 @@ GameGirl は Rust のライブラリと CLI に分かれます。コアはファ
 CLI ── ヘッダー表示 ──► CartridgeHeader / Cartridge
  └── --test-rom ──────► GameBoy { Cpu, Bus }
          ▲                  │    ├── Cartridge
-         │                  │    ├── RAM / I/O / IE
+         │                  │    ├── RAM / I/O / IE / IF
+         │                  │    ├── Timer / PPU
        判定 ◄── Step ────────┘    └── Serial
 ```
 
 - [main.rs](../../src/main.rs) は拡張子と引数を検査します。通常はヘッダーを表示し、未対応の種別でも種別コードを確認できます。`--test-rom` では `load_cartridge_file` で読み込んだ `Cartridge` を `GameBoy::new` に渡します。
 - [cartridge.rs](../../src/cartridge.rs) はバイト列とヘッダーを所有し、ROM-only の固定領域を扱います。短い入力や未対応形式は `CartridgeError` です。
-- [gameboy.rs](../../src/gameboy.rs) は CPU と Bus を所有します。DMG の Boot ROM 実行後を想定し、`PC=0x0100` から `step()` で 1 命令ずつ進めます。
+- [gameboy.rs](../../src/gameboy.rs) は CPU と Bus を所有します。Boot ROM は実行せず、DMG の起動後を想定したレジスタ値と `PC=0x0100` から開始します。
 
 ## 命令と時間
 
-[CPU](../../src/cpu.rs) は転送、[算術・論理演算](../../src/cpu/alu.rs)、分岐、スタック操作と割り込みを処理します。`LD (HL),(HL)` に見える `0x76` は HALT です。未実装の命令はフェッチの 1 M-cycle を消費し、PC を命令先頭に戻して `UnsupportedOpcode` を返します。
+[CPU](../../src/cpu.rs) は転送、[算術・論理演算](../../src/cpu/alu.rs)、分岐、スタック操作と割り込みを処理します。`LD (HL),(HL)` に見える `0x76` は HALT です。CB 命令のオペランド処理を共通化し、BIT だけは書き戻しません。STOP と無効な命令はフェッチの 1 M-cycle を消費し、PC を命令先頭に戻して `UnsupportedOpcode` を返します。
 
 [Bus](../../src/bus.rs) の CPU 用読み書きと内部待機で 1 M-cycle ずつ進めます。`Step::m_cycles` は経過時間の報告で、呼び出し側が機器を再度進める必要はありません。`GameBoy::bus().read8` による観測では時間が進みません。
 
@@ -28,10 +29,16 @@ CLI ── ヘッダー表示 ──► CartridgeHeader / Cartridge
 
 `step()` は命令実行のほか、HALT 中の待機（1 M-cycle）または割り込み受理（5 M-cycles）を行います。`IE & IF` の下位 5 bit に要求があれば復帰し、IME が有効なときだけ優先順位の最も高い 1 件を受理します。EI は次の命令の後、DI と RETI は即時に IME を変更します。
 
+## LCD の進行
+
+[PPU](../../src/ppu.rs) が LCDC、STAT、LY、LYC、VRAM、OAM を所有します。1 M-cycle で 4 dots、1 行は 456 dots です。表示期間は OAM 検索を 80 dots、転送を 172 dots 固定とし、残りを HBlank とします。CPU は Mode 2・3 で OAM、Mode 3 で VRAM にアクセスできません。LCD を止めると走査位置はリセットされ、メモリは保持されます。
+
+全 154 行のうち 144 行目の開始時に VBlank を要求します。STAT は有効なモード条件と LY=LYC 条件をまとめ、信号が 0 から 1 になるときだけ割り込みを要求します。
+
 ## シリアル
 
 [Serial](../../src/serial.rs) が `SB` / `SC` を所有します。本体の内部クロックは起動時刻を原点に 128 M-cycles ごとに 1 bit 進みます。未接続の入力は 1 です。8 回目に `SC.7` を解除し、`IF.3` をセットします。外部クロック選択時は自動では進みません。
 
 [診断処理](../../src/rom_test.rs)は `Step::serial_start`（開始時の SB）と `Step::serial_bit`（送信線の値）を区別します。転送中に再開始された不完全なバイトは合否に使いません。
 
-起動直後のクロック位相、PPU、2 台の同期は未実装です。[設計比較](../dmg_core_design.md)と[テスト範囲](TESTING.md)を参照してください。
+起動直後のクロック位相、LCD 再開直後の特殊な走査時間、転送時間の変動、画素描画、2 台の同期は未実装です。[設計比較](../dmg_core_design.md)と[テスト範囲](TESTING.md)を参照してください。

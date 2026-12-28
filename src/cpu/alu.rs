@@ -69,6 +69,23 @@ impl Cpu {
         self.sp.wrapping_add_signed(i16::from(value as i8))
     }
 
+    pub(super) fn rotate_shift(&mut self, op: u8, value: u8) -> u8 {
+        let carry_in = u8::from(self.f & C != 0);
+        let (result, carry) = match op {
+            0 => (value.rotate_left(1), value >> 7),          // RLC
+            1 => (value.rotate_right(1), value & 1),          // RRC
+            2 => ((value << 1) | carry_in, value >> 7),       // RL
+            3 => ((value >> 1) | (carry_in << 7), value & 1), // RR
+            4 => (value << 1, value >> 7),                    // SLA
+            5 => ((value >> 1) | (value & 0x80), value & 1),  // SRA
+            6 => (value.rotate_left(4), 0),                   // SWAP
+            7 => (value >> 1, value & 1),                     // SRL
+            _ => unreachable!("three-bit shift selector"),
+        };
+        self.f = flags(result == 0, false, false, carry != 0);
+        result
+    }
+
     pub(super) fn daa(&mut self) {
         let subtract = self.f & N != 0;
         let carry = self.f & C != 0 || (!subtract && self.a > 0x99);

@@ -1,8 +1,4 @@
-use std::path::Path;
 use std::process::{Command, Output};
-
-use game_girl::cartridge::load_cartridge_file;
-use game_girl::GameBoy;
 
 fn serial_cli(limit: &str) -> Output {
     Command::new(env!("CARGO_BIN_EXE_game_girl"))
@@ -33,17 +29,4 @@ fn cli_rejects_invalid_cycle_budgets() {
             .unwrap()
             .contains("positive integer"));
     }
-}
-
-#[test]
-fn hello_world_reaches_the_lcd_wait_without_bypassing_the_bus() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("roms/hello-world/hello-world.gb");
-    let mut gb = GameBoy::new(load_cartridge_file(path).unwrap());
-    // JP EntryPoint; LD A,0; LD (NR52),A; LD A,(LY). No simulated VBlank.
-    for cycles in [4, 2, 4] {
-        assert_eq!(gb.step().unwrap().m_cycles, cycles);
-    }
-    assert_eq!((gb.cpu().pc, gb.m_cycles()), (0x0155, 10));
-    assert_eq!(gb.step().unwrap().m_cycles, 4);
-    assert_eq!(gb.cpu().a, gb.bus().read8(0xFF44));
 }

@@ -210,6 +210,26 @@ impl Cpu {
         Ok(())
     }
 
+    fn execute_cb(&mut self, bus: &mut Bus) {
+        let opcode = self.fetch(bus);
+        let target = opcode & 7;
+        let y = (opcode >> 3) & 7;
+        let value = self.read_r8(bus, target);
+        let result = match opcode >> 6 {
+            0 => self.rotate_shift(y, value),
+            1 => {
+                self.f = (self.f & C) | H;
+                if value & (1 << y) == 0 {
+                    self.f |= Z;
+                }
+                return; // BIT (HL) reads without a write-back cycle.
+            }
+            2 => value & !(1 << y), // RES
+            _ => value | (1 << y),  // SET
+        };
+        self.write_r8(bus, target, result);
+    }
+
     // A false return means no instruction was decoded; only the fetch occurred.
     fn execute(&mut self, bus: &mut Bus, opcode: u8) -> bool {
         let y = (opcode >> 3) & 7;
@@ -244,6 +264,10 @@ impl Cpu {
             op if op & 0xC7 == 0x06 => {
                 let value = self.fetch(bus);
                 self.write_r8(bus, y, value);
+            }
+            0x07 | 0x0F | 0x17 | 0x1F => {
+                self.a = self.rotate_shift(y, self.a);
+                self.f &= !Z; // Unlike CB rotates, accumulator rotates always clear Z.
             }
             0x08 => {
                 let addr = self.fetch16(bus);
@@ -309,6 +333,7 @@ impl Cpu {
                     self.pc = address;
                 }
             }
+            0xCB => self.execute_cb(bus),
             0xCD | 0xC4 | 0xCC | 0xD4 | 0xDC => {
                 let address = self.fetch16(bus);
                 if opcode == 0xCD || self.condition(opcode) {

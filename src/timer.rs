@@ -43,7 +43,7 @@ impl Timer {
     }
 
     /// Advance one M-cycle, returning the timer interrupt request.
-    pub(crate) fn tick(&mut self) -> bool {
+    pub(crate) fn tick(&mut self, tac_write: Option<u8>) -> bool {
         let request = self.reload == Reload::Overflow;
         self.reload = if request {
             self.tima = self.tma;
@@ -51,6 +51,12 @@ impl Timer {
         } else {
             Reload::Idle
         };
+        // A CPU write changes the gate before this cycle's divider edge.
+        // Any overflow it causes belongs to this cycle, not the previous one
+        // (mooneye timer/rapid_toggle pairs these two boundary cases).
+        if let Some(value) = tac_write {
+            self.write(0xFF07, value);
+        }
         let high = self.input();
         self.divider = self.divider.wrapping_add(4);
         self.falling_edge(high);
@@ -109,7 +115,7 @@ mod tests {
             let mut timer = running(tac);
             assert_eq!(timer.read(0xFF07), 0xF8 | tac);
             for cycle in 1..=512 {
-                assert!(!timer.tick());
+                assert!(!timer.tick(None));
                 assert_eq!(timer.read(0xFF04), (cycle / 64) as u8);
                 assert_eq!(timer.read(0xFF05), (cycle / period) as u8);
             }
@@ -122,7 +128,7 @@ mod tests {
             for cycles in [1, 2] {
                 let mut timer = running(5);
                 for _ in 0..cycles {
-                    timer.tick();
+                    timer.tick(None);
                 }
                 timer.write(addr, value);
                 assert_eq!(timer.tima, u8::from(cycles == 2));
@@ -132,12 +138,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn enable_on_a_falling_edge_counts_and_disable_overflow_waits_one_cycle() {
+        let mut timer = running(0);
+        for _ in 0..3 {
+            timer.tick(None);
+        }
+        assert!(!timer.tick(Some(5)));
+        assert_eq!(timer.tima, 1);
+        timer.write(0xFF05, 0xFF);
+        timer.tick(None);
+        timer.tick(None);
+        assert!(!timer.tick(Some(0)));
+        assert_eq!(timer.tima, 0);
+        assert!(timer.tick(None));
+    }
+
     fn overflow() -> Timer {
         let mut timer = running(5);
         timer.write(0xFF05, 0xFF);
         timer.write(0xFF06, 0x42);
         for _ in 0..4 {
-            assert!(!timer.tick());
+            assert!(!timer.tick(None));
         }
         assert_eq!(timer.tima, 0);
         timer
@@ -147,14 +169,14 @@ mod tests {
     fn tima_writes_cancel_pending_but_not_current_reload() {
         let mut timer = overflow();
         timer.write(0xFF05, 9);
-        assert!(!timer.tick());
+        assert!(!timer.tick(None));
         assert_eq!(timer.tima, 9);
 
         let mut timer = overflow();
-        assert!(timer.tick());
+        assert!(timer.tick(None));
         timer.write(0xFF05, 9);
         assert_eq!(timer.tima, 0x42);
-        assert!(!timer.tick());
+        assert!(!timer.tick(None));
         timer.write(0xFF05, 9);
         assert_eq!(timer.tima, 9);
     }
@@ -163,7 +185,7 @@ mod tests {
     fn tma_is_visible_throughout_reload() {
         let mut timer = overflow();
         timer.write(0xFF06, 7);
-        assert!(timer.tick());
+        assert!(timer.tick(None));
         assert_eq!(timer.tima, 7);
         timer.write(0xFF06, 8);
         assert_eq!(timer.tima, 8);

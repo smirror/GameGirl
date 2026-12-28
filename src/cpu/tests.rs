@@ -114,6 +114,53 @@ fn word_add_preserves_zero_but_sp_displacement_uses_low_byte_flags() {
 }
 
 #[test]
+fn cb_cycle_cost_and_bit_operations_cover_all_targets() {
+    for op in 0u8..=255 {
+        let (mut cpu, mut bus) = machine(&[0xCB, op]);
+        cpu.set_pair(2, 0xC000);
+        cpu.f = N | C;
+        let target = op & 7;
+        let group = op >> 6;
+        let bit = (op >> 3) & 7;
+        let input = 0xA5;
+        cpu.write_r8(&mut bus, target, input);
+        let cycles = match (target, group) {
+            (6, 1) => 3,
+            (6, _) => 4,
+            _ => 2,
+        };
+        step(&mut cpu, &mut bus, cycles);
+        let (result, flags) = match group {
+            0 => (
+                [0x4B, 0xD2, 0x4B, 0xD2, 0x4A, 0xD2, 0x5A, 0x52][usize::from(bit)],
+                if bit == 6 { 0 } else { C },
+            ),
+            1 => (input, C | H | if input & (1 << bit) == 0 { Z } else { 0 }),
+            2 => (input & !(1 << bit), N | C),
+            _ => (input | (1 << bit), N | C),
+        };
+        assert_eq!(
+            (cpu.read_r8(&mut bus, target), cpu.f),
+            (result, flags),
+            "CB {op:02X}"
+        );
+        assert_eq!(cpu.pc, 0x102);
+    }
+}
+
+#[test]
+fn zero_flag_distinguishes_accumulator_and_cb_rotates() {
+    for op in 0..4 {
+        let (mut cpu, mut bus) = machine(&[0x07 | (op << 3), 0xCB, 0x07 | (op << 3)]);
+        cpu.set_af(0);
+        step(&mut cpu, &mut bus, 1);
+        assert_eq!(cpu.af(), 0);
+        step(&mut cpu, &mut bus, 2);
+        assert_eq!(cpu.af(), 0x80);
+    }
+}
+
+#[test]
 fn decimal_adjust_handles_both_addition_and_subtraction() {
     for (a, f, expected) in [
         (0x9A, 0, 0x0090),

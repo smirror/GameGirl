@@ -4,12 +4,12 @@ milestone: v1.0
 milestone_name: DMG Core
 current_phase: 4
 current_phase_name: LCD timing
-current_plan: Not started
-status: ready_to_plan
+current_plan: Complete
+status: completed
 ---
 
 # 再開位置
 
 Current Phase: 4
 
-[LCD timing](ROADMAP.md#phase-4-lcd-timing) の計画から再開する。[Bus](../src/bus.rs) の 1 M-cycle ごとに LCD を 4 dots 進め、LY とアクセス制限を検証する。
+[LCD timing](ROADMAP.md#phase-4-lcd-timing) までの v1.0 の合格条件を満たした。`cargo test --test lcd_rom` で ROM 連携を再確認できる。次のマイルストーンは未設定。[ロードマップ](ROADMAP.md)の「最初の画面」と「CPU の互換性」は別々に進められる。
