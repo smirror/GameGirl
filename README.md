@@ -1,19 +1,23 @@
 # GameGirl
 
-Rust で作る初代 Game Boy（DMG）エミュレータです。現在の CLI は ROM をバイナリで読み、ヘッダーを表示してカートリッジの対応状況を確認します。まだゲームは実行しません。
+Rust で作る初代 Game Boy（DMG）エミュレータです。ROM-only のヘッダー表示と、CPU 命令の一部を使ったシリアル診断に対応しています。画面描画・ゲーム操作にはまだ対応していません。
 
 ## 試す
 
 Rust と Cargo を用意し、リポジトリのルートで実行します。
 
 ```sh
-cargo run -- roms/hello-world/hello-world.gb
+cargo run -- roms/hello-world/hello-world.gb          # ヘッダー表示のみ
+cargo run -- --test-rom roms/serial/pass.gb 6000     # 自作 ROM を実行
 cargo test
 ```
+
+`--test-rom <ROM> [上限M-cycle数]` は、送信が完了した先頭 5 バイトが `PASS\n` のときだけ成功します。`FAIL\n`、想定外の信号、未実装命令、時間切れは PC と経過時間を表示して失敗します。上限は既定で 1,000,000 M-cycles、判定は命令境界です。既存のすべてのテスト ROM に共通する合否判定ではありません。
 
 ## 開発資料
 
 - [開発ロードマップ](.planning/ROADMAP.md) — 何を作り、どの ROM で動作を確認するか
+- [DMG コア設計の比較](docs/dmg_core_design.md) — 命令処理の共通化、通信・周辺機器の境界、検証結果
 - [日本語ドキュメント](docs/ja/README.md) — セットアップ、現在の構成、テスト方法
 - [Game Boy 仕様まとめ](docs/gameboy_architecture_summary.md) — CPU、メモリ、割り込み、タイマー、PPU
 - [実装の進め方と参考資料](docs/hot_to_proceed.md) — 仕様書、参考実装、テスト ROM の調べ方、開発記事

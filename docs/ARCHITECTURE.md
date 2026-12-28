@@ -1,80 +1,31 @@
-<!-- generated-by: gsd-doc-writer -->
 # Architecture
 
-GameGirl is a Rust Game Boy emulator foundation. The current executable accepts a `.gb` or `.gbc` path, validates and loads ROM bytes through the cartridge module, and exposes reusable core modules for cartridge metadata and DMG-style memory-bus access.
+GameGirl separates a reusable, headless Rust core from its CLI. The core does not print to the console, interpret ROM-specific success signals, or wait on host time.
 
-## System Overview
-
-The system is organized as a small Rust binary plus a reusable library crate. The binary in `src/main.rs` owns command-line argument handling and user-facing errors. Emulator-domain behavior lives behind `src/lib.rs`, which exports `cartridge` and `bus` modules. ROM files are the primary input today; the observable output is either a successful byte-count message or a clear loading/parsing error.
-
-## Component Diagram
-
-```mermaid
-graph TD
-    CLI["src/main.rs"]
-    Library["src/lib.rs"]
-    Cartridge["src/cartridge.rs"]
-    Bus["src/bus.rs"]
-    RomFile["ROM file (.gb/.gbc)"]
-
-    CLI --> Cartridge
-    Library --> Cartridge
-    Library --> Bus
-    Bus --> Cartridge
-    RomFile --> CLI
-```
-
-## Data Flow
-
-1. `src/main.rs` reads the first command-line argument and checks that the path extension is `.gb` or `.gbc`.
-2. The CLI calls `game_girl::cartridge::load_rom_file`, which reads bytes with `std::fs::read`.
-3. `Cartridge::from_bytes` parses the cartridge header, validates supported ROM/RAM size codes, and rejects unsupported cartridge types.
-4. `Bus::new` accepts a `Cartridge` and owns the CPU-visible memory backing used by the currently implemented ranges: cartridge ROM, WRAM, OAM, I/O registers, HRAM, and interrupt enable.
-5. Future CPU code should call `Bus::read8` and `Bus::write8` instead of reading cartridge or RAM storage directly.
-
-## Key Abstractions
-
-| Abstraction | Location | Role |
-|-------------|----------|------|
-| `Cartridge` | `src/cartridge.rs` | Owns ROM bytes and exposes ROM-only cartridge reads and writes. |
-| `CartridgeHeader` | `src/cartridge.rs` | Stores parsed title, type, size, checksum, entry-point, logo, and CGB-flag metadata. |
-| `CartridgeType` | `src/cartridge.rs` | Distinguishes ROM-only cartridges from currently unsupported cartridge type codes. |
-| `CartridgeError` | `src/cartridge.rs` | Represents I/O, too-short, unsupported type, ROM-size, and RAM-size errors. |
-| `validate_rom_bytes` | `src/cartridge.rs` | Checks that a ROM is large enough to contain the full cartridge header region. |
-| `load_rom_file` | `src/cartridge.rs` | Loads and validates a ROM file, returning the raw bytes for the CLI. |
-| `load_cartridge_file` | `src/cartridge.rs` | Loads a ROM file into a reusable `Cartridge`. |
-| `Bus` | `src/bus.rs` | Routes 16-bit address reads and writes to cartridge ROM and owned memory regions. |
-| `Bus::read8` | `src/bus.rs` | Reads one byte from the DMG address space. |
-| `Bus::write8` | `src/bus.rs` | Writes one byte to writable DMG address ranges and ignores unusable ranges. |
-
-## Directory Structure Rationale
+## Data flow
 
 ```text
-.
-├── Cargo.toml
-├── src/
-│   ├── main.rs
-│   ├── lib.rs
-│   ├── cartridge.rs
-│   └── bus.rs
-├── tests/
-│   └── cli.rs
-├── docs/
-│   ├── hot_to_proceed.md
-│   └── gameboy_architecture_summary.md
-├── roms/
-│   ├── blargg-gb-tests/
-│   ├── hello-world/
-│   └── mooneye/
-└── .github/
-    └── workflows/
+CLI ── inspect ──────► CartridgeHeader / Cartridge
+ └── --test-rom ─────► GameBoy { Cpu, Bus }
+         ▲                 │    ├── Cartridge
+         │                 │    ├── RAM / I/O / IE
+       verdict ◄── Step ───┘    └── Serial
 ```
 
-- `src/main.rs` stays thin and user-facing so emulator behavior can be tested through library modules.
-- `src/lib.rs` is the public crate surface for emulator components.
-- `src/cartridge.rs` keeps ROM parsing, header metadata, cartridge type handling, and ROM-only reads together.
-- `src/bus.rs` centralizes CPU-visible memory routing so CPU execution can later depend on one memory interface.
-- `tests/cli.rs` checks the compiled binary behavior from the outside.
-- `docs/` contains implementation notes and generated project documentation.
-- `roms/` stores local ROM fixtures and upstream test ROM suites for future emulator validation.
-- `.github/workflows/` contains CI and repository automation.
+- [main.rs](../src/main.rs) checks arguments and extensions. Inspection prints the header even for unsupported cartridge types. Test mode passes the result of `load_cartridge_file` to `GameBoy::new`.
+- [cartridge.rs](../src/cartridge.rs) owns the bytes and parsed header. It supports fixed ROM-only reads and returns `CartridgeError` for short headers and unsupported formats.
+- [gameboy.rs](../src/gameboy.rs) owns the CPU and Bus. It starts at `PC=0x0100` after a simulated DMG boot and executes one instruction per `step()`.
+
+## Instructions and time
+
+The [CPU](../src/cpu.rs) implements NOP, a subset of LD and LDH, immediate CP and absolute JP including conditional jumps. `0x76` is HALT, not an indirect load. Unsupported instructions consume the opcode fetch cycle and return `UnsupportedOpcode` with PC restored to the faulting instruction.
+
+The [Bus](../src/bus.rs) advances one M-cycle per CPU read, write or idle cycle. `Step::m_cycles` reports elapsed time; it must not be applied a second time. Inspection via `GameBoy::bus().read8` does not advance time.
+
+## Serial port
+
+[Serial](../src/serial.rs) owns SB and SC. The internal clock shifts one bit every 128 M-cycles relative to the emulator's start, sampling a high input on the disconnected port. The eighth edge clears SC bit 7 and sets IF bit 3. External clock mode does not advance on CPU cycles alone.
+
+The [diagnostic runner](../src/rom_test.rs) distinguishes `Step::serial_start` (SB at the request) from `Step::serial_bit` (the output line). Restarting a partial transfer discards its incomplete byte.
+
+Hardware clock phase at boot, CPU interrupt service, timer, PPU and linked-machine scheduling are not implemented. See [testing](TESTING.md) and the [design study](dmg_core_design.md).

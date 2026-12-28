@@ -41,7 +41,7 @@ description = "A GameBoy emulator written in Rust"
 
 ## Required vs Optional Settings
 
-The CLI requires exactly one user-provided runtime setting: a ROM path argument.
+Pass a ROM path to inspect its header, or `--test-rom <path> [max-m-cycles]` to [run a serial diagnostic](TESTING.md). The optional budget must be a positive integer and defaults to 1,000,000 M-cycles.
 
 | Setting | Required | Validation | Failure behavior |
 |---------|----------|------------|------------------|

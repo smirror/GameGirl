@@ -1,0 +1,162 @@
+use crate::bus::Bus;
+use crate::cartridge::Cartridge;
+use crate::cpu::{Cpu, UnsupportedOpcode};
+
+/// A headless DMG machine. Host I/O and ROM-specific stop conditions live outside it.
+pub struct GameBoy {
+    cpu: Cpu,
+    bus: Bus,
+}
+
+/// Observations from one instruction, not a request to advance the devices again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Step {
+    pub m_cycles: u64,
+    /// SB when an internal-clock transfer was requested, not proof of completion.
+    pub serial_start: Option<u8>,
+    /// Outgoing bit at the clock edge. A DMG bit period exceeds any instruction.
+    /// If both events occur, this bit precedes the new start.
+    pub serial_bit: Option<bool>,
+}
+
+impl GameBoy {
+    pub fn new(cartridge: Cartridge) -> Self {
+        Self {
+            cpu: Cpu::after_boot(cartridge.header.header_checksum),
+            bus: Bus::new(cartridge),
+        }
+    }
+
+    pub fn cpu(&self) -> &Cpu {
+        &self.cpu
+    }
+
+    pub fn bus(&self) -> &Bus {
+        &self.bus
+    }
+
+    pub fn m_cycles(&self) -> u64 {
+        self.bus.m_cycles
+    }
+
+    /// Fetch and execute one instruction. A failed fetch/decode consumes the
+    /// opcode's bus cycle and leaves PC at the unimplemented instruction.
+    pub fn step(&mut self) -> Result<Step, UnsupportedOpcode> {
+        let before = self.m_cycles();
+        self.cpu.step(&mut self.bus)?;
+        Ok(Step {
+            m_cycles: self.m_cycles().wrapping_sub(before),
+            serial_start: self.bus.serial_start.take(),
+            serial_bit: self.bus.serial_bit.take(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn machine(code: &[u8]) -> GameBoy {
+        let mut bytes = vec![0; 0x8000];
+        bytes[0x100..0x100 + code.len()].copy_from_slice(code);
+        GameBoy::new(Cartridge::from_bytes(bytes).unwrap())
+    }
+
+    #[test]
+    fn dmg_entry_jump_fetches_little_endian_target_and_waits_one_cycle() {
+        let mut gb = machine(&[0xC3, 0x50, 0x01]);
+        let cpu = gb.cpu();
+        assert_eq!((cpu.pc, cpu.sp), (0x100, 0xFFFE));
+        assert_eq!(
+            (cpu.af(), cpu.bc(), cpu.de(), cpu.hl()),
+            (0x0180, 0x0013, 0x00D8, 0x014D)
+        );
+        assert_eq!(gb.bus().read8(0xFFFF), 0);
+        assert_eq!(gb.m_cycles(), 0);
+        assert_eq!(gb.step().unwrap().m_cycles, 4);
+        assert_eq!((gb.cpu().pc, gb.cpu().sp), (0x150, 0xFFFE));
+        assert_eq!(gb.m_cycles(), 4);
+        assert_eq!(gb.step().unwrap().m_cycles, 1); // NOP
+        assert_eq!(gb.cpu().pc, 0x151);
+    }
+
+    #[test]
+    fn flags_depend_on_header_checksum_and_ignore_unused_bits() {
+        let mut cpu = Cpu::after_boot(1);
+        assert_eq!(cpu.af(), 0x01B0);
+        cpu.set_af(0x42FF);
+        assert_eq!(cpu.af(), 0x42F0);
+    }
+
+    #[test]
+    fn load_pairs_and_indirect_immediate() {
+        let mut gb = machine(&[
+            0x01, 0x34, 0x12, 0x11, 0x78, 0x56, 0x21, 0x00, 0xC0, 0x31, 0xFE, 0xDF, 0x36, 0xA5,
+            0x7E,
+        ]);
+        for cycles in [3, 3, 3, 3, 3, 2] {
+            assert_eq!(gb.step().unwrap().m_cycles, cycles);
+        }
+        let cpu = gb.cpu();
+        assert_eq!(
+            (cpu.bc(), cpu.de(), cpu.hl(), cpu.sp),
+            (0x1234, 0x5678, 0xC000, 0xDFFE)
+        );
+        assert_eq!(gb.bus().read8(0xE000), 0xA5);
+        assert_eq!(cpu.af(), 0xA580);
+    }
+
+    #[test]
+    fn data_access_costs_one_cycle_more_than_fetches() {
+        let mut gb = machine(&[
+            0x3E, 0x53, 0xEA, 0x00, 0xC0, 0x3E, 0, 0xFA, 0x00, 0xE0, 0xE0, 0x01, 0xF0, 0x01, 0x3E,
+            0x81, 0xE0, 0x02, 0,
+        ]);
+        for cycles in [2, 4, 2, 4, 3, 3, 2] {
+            let step = gb.step().unwrap();
+            assert_eq!(step.m_cycles, cycles);
+            assert_eq!(step.serial_start, None);
+        }
+        let start = gb.step().unwrap();
+        assert_eq!(
+            (start.m_cycles, start.serial_start, start.serial_bit),
+            (3, Some(0x53), None)
+        );
+        assert_eq!(gb.step().unwrap().serial_start, None);
+        assert_eq!(gb.m_cycles(), 24);
+    }
+
+    #[test]
+    fn compare_preserves_a_and_sets_subtraction_flags() {
+        for (a, value, flags) in [(0, 0, 0xC0), (0x10, 1, 0x60), (0, 1, 0x70), (1, 0x10, 0x50)] {
+            let mut gb = machine(&[0x3E, a, 0xFE, value]);
+            gb.step().unwrap();
+            assert_eq!(gb.step().unwrap().m_cycles, 2);
+            assert_eq!(gb.cpu().af(), u16::from_be_bytes([a, flags]));
+        }
+    }
+
+    #[test]
+    fn conditional_jump_fetches_both_operands_even_when_not_taken() {
+        for (opcode, flag) in [(0xC2, 0), (0xCA, 0x80), (0xD2, 0), (0xDA, 0x10)] {
+            for taken in [true, false] {
+                let mut gb = machine(&[opcode, 0x34, 0x12]);
+                gb.cpu.set_af(if taken { flag } else { flag ^ 0x90 });
+                let step = gb.step().unwrap();
+                assert_eq!(step.m_cycles, if taken { 4 } else { 3 });
+                assert_eq!(gb.cpu().pc, if taken { 0x1234 } else { 0x103 });
+            }
+        }
+    }
+
+    #[test]
+    fn unsupported_opcode_is_not_a_nop_or_an_indirect_load() {
+        for opcode in [0x76, 0xCB, 0xD3] {
+            let mut gb = machine(&[opcode]);
+            let cpu = *gb.cpu();
+            assert_eq!(gb.step(), Err(UnsupportedOpcode { pc: 0x100, opcode }));
+            assert_eq!(gb.cpu(), &cpu);
+            assert_eq!(gb.m_cycles(), 1);
+        }
+    }
+}

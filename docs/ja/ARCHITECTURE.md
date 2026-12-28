@@ -1,82 +1,31 @@
-<!-- generated-by: gsd-doc-writer -->
 # アーキテクチャ
 
-GameGirl は Rust 製の Game Boy エミュレータ基盤です。現在の実行ファイルは `.gb` / `.gbc` の ROM パスを受け取り、ROM をバイナリとして読み込み、カートリッジヘッダーを表示し、再利用可能な cartridge / bus モジュールを公開します。
-
-## システム概要
-
-このプロジェクトは、小さな Rust バイナリと再利用可能なライブラリ crate に分かれています。`src/main.rs` は CLI 引数、ユーザー向けエラー、ヘッダー表示を担当します。エミュレータ本体の処理は `src/lib.rs` 配下にあり、現在は `cartridge` と `bus` モジュールを公開しています。
-
-現在の主な入力は ROM ファイルです。出力は、読み込んだバイト数、解析したヘッダー情報、または読み込み・解析エラーです。
-
-## コンポーネント図
-
-```mermaid
-graph TD
-    CLI["src/main.rs"]
-    Library["src/lib.rs"]
-    Cartridge["src/cartridge.rs"]
-    Bus["src/bus.rs"]
-    RomFile["ROM file (.gb/.gbc)"]
-
-    RomFile --> CLI
-    CLI --> Cartridge
-    Library --> Cartridge
-    Library --> Bus
-    Bus --> Cartridge
-```
+GameGirl は Rust のライブラリと CLI に分かれます。コアはファイルを開いたり、標準出力に書いたり、特定の ROM の合否を判定したりしません。
 
 ## データフロー
 
-1. `src/main.rs` が最初の CLI 引数を読み、拡張子が `.gb` または `.gbc` か確認します。
-2. CLI は `std::fs::read` で ROM をバイナリ bytes として読みます。
-3. `CartridgeHeader::parse` がカートリッジヘッダーを解析し、タイトル、カートリッジ種別、ROM/RAM サイズなどを表示します。
-4. `Cartridge::from_bytes` がサポート済みの ROM-only カートリッジか検証します。MBC など未対応の種別は `UnsupportedCartridgeType` として明示的に拒否します。
-5. `Bus::new` は `Cartridge` を受け取り、ROM、WRAM、OAM、I/O、HRAM、IE など、現在実装済みの CPU 可視メモリ範囲を所有します。
-6. 今後の CPU 実装は、ROM や RAM を直接読むのではなく `Bus::read8` / `Bus::write8` を通してアクセスします。
-
-## 主要な抽象化
-
-| 抽象化 | 場所 | 役割 |
-|--------|------|------|
-| `Cartridge` | `src/cartridge.rs` | ROM bytes を所有し、ROM-only カートリッジの読み書きを提供します。 |
-| `CartridgeHeader` | `src/cartridge.rs` | タイトル、種別、サイズ、チェックサム、エントリポイント、ロゴ、CGB flag などのヘッダー情報を保持します。 |
-| `CartridgeType` | `src/cartridge.rs` | ROM-only と未対応カートリッジ種別を区別します。 |
-| `CartridgeError` | `src/cartridge.rs` | I/O、短すぎる ROM、未対応種別、未対応 ROM/RAM サイズなどのエラーを表します。 |
-| `validate_rom_bytes` | `src/cartridge.rs` | ROM がカートリッジヘッダー領域を含む長さか確認します。 |
-| `load_rom_file` | `src/cartridge.rs` | CLI 用に ROM ファイルを読み込み、検証したうえで raw bytes を返します。 |
-| `load_cartridge_file` | `src/cartridge.rs` | ROM ファイルを `Cartridge` として読み込みます。 |
-| `Bus` | `src/bus.rs` | 16-bit アドレス空間の read/write を、カートリッジ ROM や内部メモリへルーティングします。 |
-| `Bus::read8` | `src/bus.rs` | DMG アドレス空間から 1 byte 読みます。 |
-| `Bus::write8` | `src/bus.rs` | 書き込み可能な範囲へ 1 byte 書き込み、未使用範囲は無視します。 |
-
-## ディレクトリ構成
-
 ```text
-.
-├── Cargo.toml
-├── src/
-│   ├── main.rs
-│   ├── lib.rs
-│   ├── cartridge.rs
-│   └── bus.rs
-├── tests/
-│   └── cli.rs
-├── docs/
-│   ├── hot_to_proceed.md
-│   ├── gameboy_architecture_summary.md
-│   └── ja/
-├── roms/
-│   ├── blargg-gb-tests/
-│   ├── hello-world/
-│   └── mooneye/
-└── .github/
-    └── workflows/
+CLI ── ヘッダー表示 ──► CartridgeHeader / Cartridge
+ └── --test-rom ──────► GameBoy { Cpu, Bus }
+         ▲                  │    ├── Cartridge
+         │                  │    ├── RAM / I/O / IE
+       判定 ◄── Step ────────┘    └── Serial
 ```
 
-- `src/main.rs` は薄い CLI 境界として保ちます。
-- `src/lib.rs` はエミュレータ部品を公開する crate API です。
-- `src/cartridge.rs` は ROM 読み込み、ヘッダー解析、種別判定、ROM-only 読み取りをまとめます。
-- `src/bus.rs` は CPU から見えるメモリアクセスの入口です。
-- `tests/cli.rs` はコンパイル済みバイナリの振る舞いを外側から確認します。
-- `roms/` は将来の検証に使う ROM fixture とテスト ROM 群を置きます。
+- [main.rs](../../src/main.rs) は拡張子と引数を検査します。通常はヘッダーを表示し、未対応の種別でも種別コードを確認できます。`--test-rom` では `load_cartridge_file` で読み込んだ `Cartridge` を `GameBoy::new` に渡します。
+- [cartridge.rs](../../src/cartridge.rs) はバイト列とヘッダーを所有し、ROM-only の固定領域を扱います。短い入力や未対応形式は `CartridgeError` です。
+- [gameboy.rs](../../src/gameboy.rs) は CPU と Bus を所有します。DMG の Boot ROM 実行後を想定し、`PC=0x0100` から `step()` で 1 命令ずつ進めます。
+
+## 命令と時間
+
+[CPU](../../src/cpu.rs) は NOP、8 ビット転送、16 ビット即値ロード、LDH、即値 CP、絶対 JP の一部を実行します。`LD (HL),(HL)` に見える `0x76` は HALT なので転送として扱いません。未実装の命令はフェッチの 1 M-cycle を消費し、PC を命令先頭に戻して `UnsupportedOpcode` を返します。
+
+[Bus](../../src/bus.rs) の CPU 用読み書きと内部待機で 1 M-cycle ずつ進めます。`Step::m_cycles` は経過時間の報告で、呼び出し側が機器を再度進める必要はありません。`GameBoy::bus().read8` による観測では時間が進みません。
+
+## シリアル
+
+[Serial](../../src/serial.rs) が `SB` / `SC` を所有します。本体の内部クロックは起動時刻を原点に 128 M-cycles ごとに 1 bit 進みます。未接続の入力は 1 です。8 回目に `SC.7` を解除し、`IF.3` をセットします。外部クロック選択時は自動では進みません。
+
+[診断処理](../../src/rom_test.rs)は `Step::serial_start`（開始時の SB）と `Step::serial_bit`（送信線の値）を区別します。転送中に再開始された不完全なバイトは合否に使いません。
+
+起動直後のクロック位相、CPU の割り込み受理、タイマー、PPU、2 台の同期は未実装です。[設計比較](../dmg_core_design.md)と[テスト範囲](TESTING.md)を参照してください。

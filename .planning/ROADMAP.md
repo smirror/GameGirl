@@ -6,9 +6,9 @@
 
 ## v1.0 — 画面なしで検証できる DMG コア
 
-**出発点（Phase 1 完了）**：[CLI](../src/main.rs) はヘッダーを表示し、[Cartridge](../src/cartridge.rs) は ROM-only を受け付ける。[Bus](../src/bus.rs) の基本的な読み書きまで実装済み。まだ命令は実行しない。
+**出発点（Phase 1 完了）**：[CLI](../src/main.rs) はヘッダーを表示し、[Cartridge](../src/cartridge.rs) は ROM-only を受け付ける。[Bus](../src/bus.rs) 経由でメモリを読み書きする。
 
-- [ ] **Phase 2: Serial ROM** — 自作 ROM がシリアルで合否を返す。
+- [x] **Phase 2: Serial ROM** — 自作 ROM がシリアルで合否を返す。
 - [ ] **Phase 3: Timer IRQ** — タイマーで HALT から復帰し、元の処理を続行する。
 - [ ] **Phase 4: LCD timing** — 同梱 ROM が VBlank を待って VRAM を更新し、実機検証用 ROM も合格する。
 
@@ -20,6 +20,7 @@
 | 最初の画面 | Hello World の背景を 160×144 のバッファに描き、期待画像と比較してからウィンドウに表示する。 |
 | 操作できる DMG | Window、OAM DMA、スプライトの優先順位と行制限、Joypad と入力割り込みを実装し、ROM-only のソフトで入力に応じた画面変化を確認する。 |
 | CPU の互換性 | 描画を待たず MBC1 のバンク切り替えを検証する。同梱の [cpu_instrs](../roms/blargg-gb-tests/cpu_instrs/) は個別版も、[instr_timing](../roms/blargg-gb-tests/instr_timing/) も種別 `0x01`。通常・CB 命令、分岐時間、HALT bug を個別 ROM と単体テストで詰める。 |
+| 通信・周辺機器 | [接続口の設計比較](../docs/dmg_core_design.md)をもとに、未接続、2 台の通信、プリンタ初期化を同じ本体で試す。カメラや振動は通信ポートではなく Cartridge 側で扱う。 |
 | セーブ | MBC3 / RTC、MBC5 に対応し、バッテリー付き外部 RAM が再起動後に復元されることを確認する。 |
 | 音声 | APU の矩形波 2 系統、波形、ノイズを [dmg_sound](../roms/blargg-gb-tests/dmg_sound/) で検証してから音声出力につなぐ。 |
 
@@ -36,8 +37,8 @@ CGB 固有のメモリバンク、パレット、倍速動作は DMG の回帰�
 **Requirements**: [BOOT-01, CPU-01, CPU-02, CPU-03, CPU-06, SERIAL-01, TEST-02, TEST-03]
 
 **Success Criteria**:
-1. `0x0100` からジャンプし、`LD` と `LDH` で `SB` / `SC` に書く小さな ROM-only の `.gb` を `cargo test` で実行できる。タイマーや LCD は不要。
-2. `PASS\n` だけが合格。`FAIL\n`、未実装命令、終了しないループを別々の失敗として再現できる。
+1. [自作 ROM](../roms/serial/pass.gb) は `0x0100` からジャンプし、`LD` と `LDH` で `SB` / `SC` に書き、転送完了を待つ。`cargo run -- --test-rom roms/serial/pass.gb 6000` で実行できる。
+2. [診断テスト](../src/rom_test.rs)で、送信済みの `PASS\n` だけが合格。`FAIL\n`、想定外の信号、未実装命令、終了しないループを区別する。
 
 ### Phase 3: Timer IRQ
 

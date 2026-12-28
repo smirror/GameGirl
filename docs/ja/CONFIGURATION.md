@@ -41,7 +41,7 @@ description = "A GameBoy emulator written in Rust"
 
 ## 必須設定と任意設定
 
-CLI 実行時に必須なのは、最初の位置引数として渡す ROM パスです。
+ROM パスだけならヘッダーを表示します。`--test-rom <path> [max-m-cycles]` では[シリアル診断](TESTING.md)を実行します。省略可能な上限は正の整数で、既定値は 1,000,000 M-cycles です。
 
 | 設定 | 必須 | 検証内容 | 失敗時の挙動 |
 |------|------|----------|--------------|

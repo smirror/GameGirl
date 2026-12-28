@@ -2,14 +2,14 @@
 gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: DMG Core
-current_phase: 2
-current_phase_name: Serial ROM
+current_phase: 3
+current_phase_name: Timer IRQ
 current_plan: Not started
 status: ready_to_plan
 ---
 
 # 再開位置
 
-Current Phase: 2
+Current Phase: 3
 
-[Serial ROM](ROADMAP.md#phase-2-serial-rom) の計画から再開する。最初のテストは、ROM の `0x0100` に置いた `JP 0x0150` を [Bus](../src/bus.rs) 経由で 1 命令実行し、`PC=0x0150`、`SP=0xFFFE`、経過 4 M-cycles を確認する。
+[Timer IRQ](ROADMAP.md#phase-3-timer-irq) の計画から再開する。最初は [Bus](../src/bus.rs) の既存の 1 M-cycle 進行に内部カウンタを接続する。DIV リセット後に `TAC=0x05` を設定し、4 M-cycles で TIMA が一度だけ進むことを確認する。`step` の戻り値は再加算しない。
