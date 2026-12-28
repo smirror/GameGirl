@@ -1,6 +1,10 @@
 use crate::bus::Bus;
 use std::fmt;
 
+mod alu;
+#[cfg(test)]
+mod tests;
+
 const Z: u8 = 0x80;
 const N: u8 = 0x40;
 const H: u8 = 0x20;
@@ -15,6 +19,10 @@ pub struct Cpu {
     f: u8,
     // The first six r8 encodings are B, C, D, E, H, L. Code 6 means memory, not F.
     regs: [u8; 6],
+    ime: bool,
+    enable_pending: bool,
+    halted: bool,
+    halt_bug: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,7 +52,19 @@ impl Cpu {
             a: 0x01,
             f: if header_checksum == 0 { Z } else { Z | H | C },
             regs: [0x00, 0x13, 0x00, 0xD8, 0x01, 0x4D],
+            ime: false,
+            enable_pending: false,
+            halted: false,
+            halt_bug: false,
         }
+    }
+
+    pub fn ime(&self) -> bool {
+        self.ime
+    }
+
+    pub fn halted(&self) -> bool {
+        self.halted
     }
 
     pub fn af(&self) -> u16 {
@@ -65,6 +85,24 @@ impl Cpu {
 
     pub fn hl(&self) -> u16 {
         u16::from_be_bytes([self.regs[4], self.regs[5]])
+    }
+
+    fn pair(&self, code: u8) -> u16 {
+        match code {
+            0 => self.bc(),
+            1 => self.de(),
+            2 => self.hl(),
+            _ => self.sp,
+        }
+    }
+
+    fn set_pair(&mut self, code: u8, value: u16) {
+        if code == 3 {
+            self.sp = value;
+        } else {
+            let first = 2 * usize::from(code);
+            self.regs[first..first + 2].copy_from_slice(&value.to_be_bytes());
+        }
     }
 
     fn fetch(&mut self, bus: &mut Bus) -> u8 {
@@ -93,47 +131,208 @@ impl Cpu {
         }
     }
 
-    fn compare(&mut self, value: u8) {
-        self.f = N;
-        if self.a == value {
-            self.f |= Z;
-        }
-        if (self.a & 0x0F) < (value & 0x0F) {
-            self.f |= H;
-        }
-        if self.a < value {
-            self.f |= C;
+    fn push(&mut self, bus: &mut Bus, value: u16) {
+        for byte in value.to_be_bytes() {
+            self.sp = self.sp.wrapping_sub(1);
+            bus.cpu_write(self.sp, byte);
         }
     }
 
+    fn pop(&mut self, bus: &mut Bus) -> u16 {
+        let lo = bus.cpu_read(self.sp);
+        self.sp = self.sp.wrapping_add(1);
+        let hi = bus.cpu_read(self.sp);
+        self.sp = self.sp.wrapping_add(1);
+        u16::from_le_bytes([lo, hi])
+    }
+
+    fn condition(&self, opcode: u8) -> bool {
+        match (opcode >> 3) & 3 {
+            0 => self.f & Z == 0,
+            1 => self.f & Z != 0,
+            2 => self.f & C == 0,
+            _ => self.f & C != 0,
+        }
+    }
+
+    fn call(&mut self, bus: &mut Bus, address: u16) {
+        bus.idle();
+        self.push(bus, self.pc);
+        self.pc = address;
+    }
+
+    fn service_interrupt(&mut self, bus: &mut Bus, pending: u8) {
+        let bit = pending.trailing_zeros();
+        self.ime = false;
+        self.enable_pending = false;
+        self.halt_bug = false;
+        bus.acknowledge(1 << bit);
+        bus.idle();
+        bus.idle();
+        self.push(bus, self.pc);
+        bus.idle();
+        self.pc = 0x40 + 8 * bit as u16;
+    }
+
     pub(crate) fn step(&mut self, bus: &mut Bus) -> Result<(), UnsupportedOpcode> {
+        let pending = bus.pending_interrupts();
+        if pending != 0 {
+            self.halted = false;
+            if self.ime {
+                self.service_interrupt(bus, pending);
+                return Ok(());
+            }
+        } else if self.halted {
+            bus.idle();
+            return Ok(());
+        }
+
         let pc = self.pc;
         let opcode = self.fetch(bus);
-        let dst = (opcode >> 3) & 7;
+        // HALT with IME clear and a pending request suppresses exactly one
+        // opcode fetch increment, not the increment of the following operand.
+        if self.halt_bug {
+            self.pc = pc;
+            self.halt_bug = false;
+        }
+        if !self.execute(bus, opcode) {
+            self.pc = pc;
+            return Err(UnsupportedOpcode { pc, opcode });
+        }
+        // EI is delayed by one *instruction*, not by one M-cycle. DI cancels
+        // an outstanding EI; a second EI must not delay the first one.
+        if opcode == 0xF3 {
+            self.ime = false;
+        } else if self.enable_pending {
+            self.ime = true;
+        }
+        self.enable_pending = opcode == 0xFB && !self.ime;
+        Ok(())
+    }
+
+    // A false return means no instruction was decoded; only the fetch occurred.
+    fn execute(&mut self, bus: &mut Bus, opcode: u8) -> bool {
+        let y = (opcode >> 3) & 7;
+        let pair = (opcode >> 4) & 3;
         match opcode {
-            0x00 => {}
-            // LD rr,d16. Instruction operands are little endian, unlike the register pairs.
+            0x00 | 0xF3 | 0xFB => {} // DI and EI take effect at the instruction boundary.
             0x01 | 0x11 | 0x21 | 0x31 => {
                 let value = self.fetch16(bus);
-                if opcode == 0x31 {
-                    self.sp = value;
+                self.set_pair(pair, value);
+            }
+            0x02 | 0x12 | 0x22 | 0x32 | 0x0A | 0x1A | 0x2A | 0x3A => {
+                let addr = self.pair(pair.min(2)); // BC, DE, HL+, HL-
+                if opcode & 8 == 0 {
+                    bus.cpu_write(addr, self.a);
                 } else {
-                    let first = usize::from(dst);
-                    self.regs[first..first + 2].copy_from_slice(&value.to_be_bytes());
+                    self.a = bus.cpu_read(addr);
                 }
+                if pair >= 2 {
+                    self.set_pair(2, addr.wrapping_add_signed(if pair == 2 { 1 } else { -1 }));
+                }
+            }
+            0x03 | 0x13 | 0x23 | 0x33 | 0x0B | 0x1B | 0x2B | 0x3B => {
+                let delta = if opcode & 8 == 0 { 1 } else { -1 };
+                self.set_pair(pair, self.pair(pair).wrapping_add_signed(delta));
+                bus.idle();
+            }
+            op if op & 0xC6 == 0x04 => {
+                let value = self.read_r8(bus, y);
+                let result = self.inc_dec(value, op & 1 != 0);
+                self.write_r8(bus, y, result);
             }
             op if op & 0xC7 == 0x06 => {
                 let value = self.fetch(bus);
-                self.write_r8(bus, dst, value);
+                self.write_r8(bus, y, value);
             }
-            // The (HL),(HL) encoding is HALT, not a load. Leave it unsupported for now.
-            0x40..=0x75 | 0x77..=0x7F => {
+            0x08 => {
+                let addr = self.fetch16(bus);
+                let [lo, hi] = self.sp.to_le_bytes();
+                bus.cpu_write(addr, lo);
+                bus.cpu_write(addr.wrapping_add(1), hi);
+            }
+            0x09 | 0x19 | 0x29 | 0x39 => {
+                self.add_hl(self.pair(pair));
+                bus.idle();
+            }
+            0x18 | 0x20 | 0x28 | 0x30 | 0x38 => {
+                let offset = self.fetch(bus) as i8;
+                if opcode == 0x18 || self.condition(opcode) {
+                    bus.idle();
+                    self.pc = self.pc.wrapping_add_signed(i16::from(offset));
+                }
+            }
+            0x27 => self.daa(),
+            0x2F => {
+                self.a = !self.a;
+                self.f |= N | H;
+            }
+            0x37 => self.f = (self.f & Z) | C,
+            0x3F => self.f = (self.f & (Z | C)) ^ C,
+            0x76 => {
+                self.halt_bug = !self.ime && bus.pending_interrupts() != 0;
+                self.halted = !self.halt_bug;
+            }
+            0x40..=0x7F => {
                 let value = self.read_r8(bus, opcode & 7);
-                self.write_r8(bus, dst, value);
+                self.write_r8(bus, y, value);
             }
-            0xE0 | 0xF0 | 0xEA | 0xFA => {
+            0x80..=0xBF => {
+                let value = self.read_r8(bus, opcode & 7);
+                self.alu(y, value);
+            }
+            0xC0 | 0xC8 | 0xD0 | 0xD8 | 0xC9 | 0xD9 => {
+                let conditional = opcode & 1 == 0;
+                if conditional {
+                    bus.idle();
+                }
+                if !conditional || self.condition(opcode) {
+                    self.pc = self.pop(bus);
+                    bus.idle();
+                    if opcode == 0xD9 {
+                        self.ime = true;
+                    }
+                }
+            }
+            0xC1 | 0xD1 | 0xE1 | 0xF1 => {
+                let value = self.pop(bus);
+                if pair == 3 {
+                    self.set_af(value);
+                } else {
+                    self.set_pair(pair, value);
+                }
+            }
+            0xC3 | 0xC2 | 0xCA | 0xD2 | 0xDA => {
+                let address = self.fetch16(bus);
+                if opcode == 0xC3 || self.condition(opcode) {
+                    bus.idle();
+                    self.pc = address;
+                }
+            }
+            0xCD | 0xC4 | 0xCC | 0xD4 | 0xDC => {
+                let address = self.fetch16(bus);
+                if opcode == 0xCD || self.condition(opcode) {
+                    self.call(bus, address);
+                }
+            }
+            0xC5 | 0xD5 | 0xE5 | 0xF5 => {
+                let value = if pair == 3 {
+                    self.af()
+                } else {
+                    self.pair(pair)
+                };
+                bus.idle();
+                self.push(bus, value);
+            }
+            op if op & 0xC7 == 0xC6 => {
+                let value = self.fetch(bus);
+                self.alu(y, value);
+            }
+            op if op & 0xC7 == 0xC7 => self.call(bus, u16::from(op & 0x38)),
+            0xE0 | 0xF0 | 0xE2 | 0xF2 | 0xEA | 0xFA => {
                 let addr = match opcode {
                     0xE0 | 0xF0 => 0xFF00 | u16::from(self.fetch(bus)),
+                    0xE2 | 0xF2 => 0xFF00 | u16::from(self.regs[1]),
                     _ => self.fetch16(bus),
                 };
                 if opcode & 0x10 == 0 {
@@ -142,71 +341,24 @@ impl Cpu {
                     self.a = bus.cpu_read(addr);
                 }
             }
-            0xFE => {
-                let value = self.fetch(bus);
-                self.compare(value);
-            }
-            0xC3 | 0xC2 | 0xCA | 0xD2 | 0xDA => {
-                let address = self.fetch16(bus);
-                let take = match opcode {
-                    0xC2 => self.f & Z == 0,
-                    0xCA => self.f & Z != 0,
-                    0xD2 => self.f & C == 0,
-                    0xDA => self.f & C != 0,
-                    _ => true,
-                };
-                if take {
+            0xE8 | 0xF8 => {
+                let offset = self.fetch(bus);
+                let result = self.sp_offset(offset);
+                bus.idle();
+                if opcode == 0xE8 {
                     bus.idle();
-                    self.pc = address;
-                }
-            }
-            _ => {
-                self.pc = pc;
-                return Err(UnsupportedOpcode { pc, opcode });
-            }
-        }
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::cartridge::Cartridge;
-
-    #[test]
-    fn every_ld_r8_encoding_updates_only_its_destination() {
-        for dst in 0..8 {
-            for src in 0..=8 {
-                if (dst, src) == (6, 6) {
-                    continue; // HALT
-                }
-                let mut rom = vec![0; 0x8000];
-                rom[0x100] = if src == 8 {
-                    0x06 | dst << 3
+                    self.sp = result;
                 } else {
-                    0x40 | dst << 3 | src
-                };
-                rom[0x101] = 9;
-                let mut bus = Bus::new(Cartridge::from_bytes(rom).unwrap());
-                let mut cpu = Cpu::after_boot(1);
-                cpu.regs = [1, 2, 3, 4, 0xC0, 5];
-                cpu.a = 8;
-                bus.write8(0xC005, 7);
-                let mut expected = [1, 2, 3, 4, 0xC0, 5, 7, 8, 9];
-                expected[usize::from(dst)] = expected[usize::from(src)];
-                cpu.step(&mut bus).unwrap();
-                assert_eq!(cpu.regs, expected[..6]);
-                assert_eq!(
-                    (bus.read8(0xC005), cpu.a, cpu.f),
-                    (expected[6], expected[7], 0xB0)
-                );
-                assert_eq!(cpu.pc, 0x101 + u16::from(src == 8));
-                assert_eq!(
-                    bus.m_cycles,
-                    1 + u64::from(src == 8) + u64::from(dst == 6 || src == 6)
-                );
+                    self.set_pair(2, result);
+                }
             }
+            0xE9 => self.pc = self.hl(),
+            0xF9 => {
+                self.sp = self.hl();
+                bus.idle();
+            }
+            _ => return false,
         }
+        true
     }
 }

@@ -9,7 +9,7 @@
 **出発点（Phase 1 完了）**：[CLI](../src/main.rs) はヘッダーを表示し、[Cartridge](../src/cartridge.rs) は ROM-only を受け付ける。[Bus](../src/bus.rs) 経由でメモリを読み書きする。
 
 - [x] **Phase 2: Serial ROM** — 自作 ROM がシリアルで合否を返す。
-- [ ] **Phase 3: Timer IRQ** — タイマーで HALT から復帰し、元の処理を続行する。
+- [x] **Phase 3: Timer IRQ** — タイマーで HALT から復帰し、元の処理を続行する。
 - [ ] **Phase 4: LCD timing** — 同梱 ROM が VBlank を待って VRAM を更新し、実機検証用 ROM も合格する。
 
 <details>
@@ -49,7 +49,7 @@ CGB 固有のメモリバンク、パレット、倍速動作は DMG の回帰�
 **Requirements**: [CPU-04, CPU-05, TIME-01, TIME-02, TIME-03, INT-01, INT-02]
 
 **Success Criteria**:
-1. 自作 ROM がタイマー割り込みだけを許可して HALT し、割り込み先 `0x0050` で WRAM を更新する。`RETI` 後に更新値と復帰を確認して初めて `PASS\n` を送る。
+1. [自作 ROM](../roms/serial/timer_irq.gb) がタイマー割り込みだけを許可して HALT し、割り込み先 `0x0050` で WRAM を更新する。`RETI` 後に更新値と復帰を確認して初めて `PASS\n` を送る。
 2. 同じ ROM でタイマーだけを止めると復帰しない。実時間ではなく、経過 M-cycle 数の上限で検出できる。
 
 ### Phase 4: LCD timing

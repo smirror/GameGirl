@@ -8,7 +8,8 @@ Rust と Cargo を用意し、リポジトリのルートで実行します。
 
 ```sh
 cargo run -- roms/hello-world/hello-world.gb          # ヘッダー表示のみ
-cargo run -- --test-rom roms/serial/pass.gb 6000     # 自作 ROM を実行
+cargo run -- --test-rom roms/serial/pass.gb 6000     # 送信線から PASS を検出
+cargo run -- --test-rom roms/serial/timer_irq.gb 6000 # HALT → タイマー割り込み → RETI
 cargo test
 ```
 

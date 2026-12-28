@@ -8,7 +8,7 @@ pub struct GameBoy {
     bus: Bus,
 }
 
-/// Observations from one instruction, not a request to advance the devices again.
+/// Observations from one CPU step, not a request to advance the devices again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Step {
     pub m_cycles: u64,
@@ -39,8 +39,8 @@ impl GameBoy {
         self.bus.m_cycles
     }
 
-    /// Fetch and execute one instruction. A failed fetch/decode consumes the
-    /// opcode's bus cycle and leaves PC at the unimplemented instruction.
+    /// Execute one instruction, service one interrupt, or wait one M-cycle
+    /// while halted. A failed decode consumes the opcode fetch but restores PC.
     pub fn step(&mut self) -> Result<Step, UnsupportedOpcode> {
         let before = self.m_cycles();
         self.cpu.step(&mut self.bus)?;
@@ -151,7 +151,7 @@ mod tests {
 
     #[test]
     fn unsupported_opcode_is_not_a_nop_or_an_indirect_load() {
-        for opcode in [0x76, 0xCB, 0xD3] {
+        for opcode in [0xD3, 0xDB, 0xED] {
             let mut gb = machine(&[opcode]);
             let cpu = *gb.cpu();
             assert_eq!(gb.step(), Err(UnsupportedOpcode { pc: 0x100, opcode }));

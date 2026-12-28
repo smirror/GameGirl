@@ -1,5 +1,6 @@
 use crate::cartridge::Cartridge;
 use crate::serial::Serial;
+use crate::timer::Timer;
 
 const WRAM_SIZE: usize = 0x2000;
 const OAM_SIZE: usize = 0xA0;
@@ -14,6 +15,8 @@ pub struct Bus {
     io_registers: [u8; IO_SIZE],
     hram: [u8; HRAM_SIZE],
     interrupt_enable: u8,
+    interrupt_flags: u8,
+    timer: Timer,
     serial: Serial,
     pub(crate) m_cycles: u64,
     pub(crate) serial_start: Option<u8>,
@@ -29,11 +32,21 @@ impl Bus {
             io_registers: [0; IO_SIZE],
             hram: [0; HRAM_SIZE],
             interrupt_enable: 0,
+            interrupt_flags: 1, // VBlank pending at DMG entry; IE and IME are off.
+            timer: Timer::after_boot(),
             serial: Serial::default(),
             m_cycles: 0,
             serial_start: None,
             serial_bit: None,
         }
+    }
+
+    pub(crate) fn pending_interrupts(&self) -> u8 {
+        self.interrupt_enable & self.interrupt_flags
+    }
+
+    pub(crate) fn acknowledge(&mut self, mask: u8) {
+        self.interrupt_flags &= !mask;
     }
 
     // Only CPU accesses and internal wait cycles advance time, never inspection.
@@ -49,12 +62,15 @@ impl Bus {
 
     pub(crate) fn idle(&mut self) {
         self.m_cycles = self.m_cycles.wrapping_add(1);
+        if self.timer.tick() {
+            self.interrupt_flags |= 1 << 2;
+        }
         // Start the free-running divider at our post-boot epoch. Its hardware
         // boot phase is not calibrated yet. An unplugged input is pulled high.
         if self.m_cycles.is_multiple_of(SERIAL_PERIOD_M) && self.serial.uses_internal_clock() {
             self.serial_bit = Some(self.serial.out_bit());
             if self.serial.shift_in(true) {
-                self.io_registers[io_index(0xFF0F)] |= 1 << 3;
+                self.interrupt_flags |= 1 << 3;
             }
         }
     }
@@ -68,6 +84,8 @@ impl Bus {
             0xFEA0..=0xFEFF => 0xFF,
             0xFF01 => self.serial.data(),
             0xFF02 => self.serial.control(),
+            0xFF04..=0xFF07 => self.timer.read(addr),
+            0xFF0F => self.interrupt_flags | 0xE0,
             0xFF00..=0xFF7F => self.io_registers[io_index(addr)],
             0xFF80..=0xFFFE => self.hram[hram_index(addr)],
             0xFFFF => self.interrupt_enable,
@@ -89,6 +107,8 @@ impl Bus {
                     self.serial_start = Some(self.serial.data());
                 }
             }
+            0xFF04..=0xFF07 => self.timer.write(addr, value),
+            0xFF0F => self.interrupt_flags = value & 0x1F,
             0xFF00..=0xFF7F => self.io_registers[io_index(addr)] = value,
             0xFF80..=0xFFFE => self.hram[hram_index(addr)] = value,
             0xFFFF => self.interrupt_enable = value,
@@ -202,11 +222,34 @@ mod tests {
             bus.idle();
         }
         assert_eq!(bus.read8(0xFF02), 0xFF);
-        assert_eq!(bus.read8(0xFF0F), 0x04);
+        assert_eq!(bus.read8(0xFF0F), 0xE4);
         bus.idle();
         assert_eq!(bus.read8(0xFF01), 0xFF);
         assert_eq!(bus.read8(0xFF02), 0x7F);
-        assert_eq!(bus.read8(0xFF0F), 0x0C);
+        assert_eq!(bus.read8(0xFF0F), 0xEC);
+    }
+
+    #[test]
+    fn cpu_accesses_and_idle_share_one_timer_clock_and_do_not_gate_if_on_ie() {
+        let mut bus = bus();
+        bus.write8(0xFF0F, 0xE8);
+        bus.write8(0xFF04, 1);
+        bus.write8(0xFF05, 0xFF);
+        bus.write8(0xFF06, 0x12);
+        bus.write8(0xFF07, 5);
+        bus.cpu_read(0x0100);
+        bus.cpu_write(0xC000, 0);
+        bus.idle();
+        assert_eq!(bus.read8(0xFF05), 0xFF);
+        assert_eq!(bus.cpu_read(0xFF05), 0);
+        assert_eq!(bus.read8(0xFF0F), 0xE8);
+        bus.idle();
+        assert_eq!(bus.read8(0xFF05), 0x12);
+        assert_eq!(bus.read8(0xFF0F), 0xEC);
+        assert_eq!(bus.pending_interrupts(), 0);
+        bus.write8(0xFFFF, 0xE4);
+        assert_eq!(bus.pending_interrupts(), 4);
+        assert_eq!(bus.m_cycles, 5);
     }
 
     #[test]

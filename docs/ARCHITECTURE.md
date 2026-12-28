@@ -18,9 +18,15 @@ CLI ── inspect ──────► CartridgeHeader / Cartridge
 
 ## Instructions and time
 
-The [CPU](../src/cpu.rs) implements NOP, a subset of LD and LDH, immediate CP and absolute JP including conditional jumps. `0x76` is HALT, not an indirect load. Unsupported instructions consume the opcode fetch cycle and return `UnsupportedOpcode` with PC restored to the faulting instruction.
+The [CPU](../src/cpu.rs) handles transfers, [arithmetic and logic](../src/cpu/alu.rs), branches, the stack and interrupts. `0x76` is HALT, not an indirect load. Unsupported instructions consume the opcode fetch cycle and return `UnsupportedOpcode` with PC restored to the faulting instruction.
 
 The [Bus](../src/bus.rs) advances one M-cycle per CPU read, write or idle cycle. `Step::m_cycles` reports elapsed time; it must not be applied a second time. Inspection via `GameBoy::bus().read8` does not advance time.
+
+## Timer and interrupts
+
+[Timer](../src/timer.rs) advances its internal divider by four T-cycles per M-cycle. Falling edges clock TIMA, including those caused by DIV and TAC writes. One M-cycle after overflow it reloads TMA and requests IF bit 2.
+
+`step()` can also wait one cycle during HALT or service an interrupt in five M-cycles. An enabled request wakes the CPU even with IME off. With IME on, only the highest-priority enabled request is serviced. EI is delayed by one instruction; DI and RETI act immediately.
 
 ## Serial port
 
@@ -28,4 +34,4 @@ The [Bus](../src/bus.rs) advances one M-cycle per CPU read, write or idle cycle.
 
 The [diagnostic runner](../src/rom_test.rs) distinguishes `Step::serial_start` (SB at the request) from `Step::serial_bit` (the output line). Restarting a partial transfer discards its incomplete byte.
 
-Hardware clock phase at boot, CPU interrupt service, timer, PPU and linked-machine scheduling are not implemented. See [testing](TESTING.md) and the [design study](dmg_core_design.md).
+Hardware clock phase at boot, PPU and linked-machine scheduling are not implemented. See [testing](TESTING.md) and the [design study](dmg_core_design.md).

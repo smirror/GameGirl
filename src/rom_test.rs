@@ -72,7 +72,12 @@ mod tests {
         rom[0x14D] = rom[0x134..0x14D]
             .iter()
             .fold(0u8, |sum, &byte| sum.wrapping_sub(byte).wrapping_sub(1));
-        let mut pc = 0x150;
+        emit_message(&mut rom, 0x150, message);
+        checksum(&mut rom);
+        rom
+    }
+
+    fn emit_message(rom: &mut [u8], mut pc: usize, message: &[u8]) {
         for &byte in message {
             let [lo, hi] = ((pc + 8) as u16).to_le_bytes();
             let code = [
@@ -86,10 +91,34 @@ mod tests {
         }
         let [lo, hi] = (pc as u16).to_le_bytes();
         rom[pc..pc + 3].copy_from_slice(&[0xC3, lo, hi]);
+    }
+
+    fn checksum(rom: &mut [u8]) {
+        rom[0x14E..0x150].fill(0);
         let sum = rom
             .iter()
             .fold(0u16, |sum, &byte| sum.wrapping_add(u16::from(byte)));
         rom[0x14E..0x150].copy_from_slice(&sum.to_be_bytes());
+    }
+
+    fn timer_fixture() -> Vec<u8> {
+        let mut rom = fixture(b"PASS\n");
+        emit_message(&mut rom, 0x300, b"FAIL\n");
+        rom[0x101..0x103].copy_from_slice(&0x0200u16.to_le_bytes());
+        // Timer ISR: LD A,$42; LD ($C000),A; RETI.
+        rom[0x50..0x56].copy_from_slice(&[0x3E, 0x42, 0xEA, 0, 0xC0, 0xD9]);
+        let main = [
+            0x3E, 4, 0xE0, 0xFF, // Only the timer is enabled in IE.
+            0xAF, 0xE0, 0x0F, 0xE0, 4, // Clear IF and reset DIV.
+            0x3E, 0xFC, 0xE0, 5, // TIMA overflows after four falling edges.
+            0x3E, 5, 0xE0, 7, // TAC: enable, select DIV bit 3.
+            0xFB, 0x76, // EI; HALT
+            0xAF, 0xE0, 7, // Resume here and stop the timer.
+            0xFA, 0, 0xC0, 0xFE, 0x42, // LD A,($C000); CP $42
+            0xCA, 0x50, 1, 0xC3, 0, 3, // JP Z,pass; JP fail
+        ];
+        rom[0x200..0x200 + main.len()].copy_from_slice(&main);
+        checksum(&mut rom);
         rom
     }
 
@@ -118,6 +147,57 @@ mod tests {
             run(&mut machine(fixture(b"XPASS\n")), 9000),
             Err(Failure::UnexpectedSignal(*b"XPASS"))
         );
+    }
+
+    #[test]
+    fn timer_irq_wakes_halt_and_returns_before_reporting_success() {
+        let rom = timer_fixture();
+        assert_eq!(
+            rom.as_slice(),
+            include_bytes!("../roms/serial/timer_irq.gb")
+        );
+        let mut gb = machine(rom);
+        while !gb.cpu().halted() && gb.m_cycles() < 100 {
+            gb.step().unwrap();
+        }
+        assert!(gb.cpu().halted() && gb.cpu().ime());
+        let resume = gb.cpu().pc;
+        assert_eq!(resume, 0x213);
+        assert_eq!(gb.bus().read8(0xC000), 0);
+        while gb.bus().read8(0xFF0F) & 4 == 0 && gb.m_cycles() < 100 {
+            assert_eq!(gb.step().unwrap().m_cycles, 1);
+            assert_eq!(gb.cpu().pc, resume);
+        }
+        assert_eq!(gb.step().unwrap().m_cycles, 5);
+        assert_eq!(
+            (gb.cpu().pc, gb.cpu().sp, gb.cpu().ime()),
+            (0x50, 0xFFFC, false)
+        );
+        assert_eq!(gb.bus().read8(0xFF0F) & 4, 0);
+        for cycles in [2, 4, 4] {
+            assert_eq!(gb.step().unwrap().m_cycles, cycles);
+        }
+        assert_eq!(
+            (gb.cpu().pc, gb.cpu().sp, gb.cpu().ime()),
+            (resume, 0xFFFE, true)
+        );
+        assert_eq!(gb.bus().read8(0xC000), 0x42);
+        assert_eq!(run(&mut gb, 6000), Ok(()));
+    }
+
+    #[test]
+    fn timer_rom_needs_both_a_running_timer_and_the_isr_marker() {
+        let mut rom = timer_fixture();
+        rom[0x20E] &= !4; // Disable TAC without changing IE or the interrupt code.
+        let mut gb = machine(rom);
+        assert_eq!(run(&mut gb, 6000), Err(Failure::Timeout));
+        assert_eq!((gb.cpu().pc, gb.m_cycles()), (0x213, 6000));
+        assert!(gb.cpu().halted());
+        assert_eq!(gb.bus().read8(0xC000), 0);
+
+        let mut rom = timer_fixture();
+        rom[0x51] = 0x41; // Returning from the ISR is necessary but not sufficient.
+        assert_eq!(run(&mut machine(rom), 6000), Err(Failure::Explicit));
     }
 
     #[test]

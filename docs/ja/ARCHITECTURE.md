@@ -18,9 +18,15 @@ CLI ── ヘッダー表示 ──► CartridgeHeader / Cartridge
 
 ## 命令と時間
 
-[CPU](../../src/cpu.rs) は NOP、8 ビット転送、16 ビット即値ロード、LDH、即値 CP、絶対 JP の一部を実行します。`LD (HL),(HL)` に見える `0x76` は HALT なので転送として扱いません。未実装の命令はフェッチの 1 M-cycle を消費し、PC を命令先頭に戻して `UnsupportedOpcode` を返します。
+[CPU](../../src/cpu.rs) は転送、[算術・論理演算](../../src/cpu/alu.rs)、分岐、スタック操作と割り込みを処理します。`LD (HL),(HL)` に見える `0x76` は HALT です。未実装の命令はフェッチの 1 M-cycle を消費し、PC を命令先頭に戻して `UnsupportedOpcode` を返します。
 
 [Bus](../../src/bus.rs) の CPU 用読み書きと内部待機で 1 M-cycle ずつ進めます。`Step::m_cycles` は経過時間の報告で、呼び出し側が機器を再度進める必要はありません。`GameBoy::bus().read8` による観測では時間が進みません。
+
+## タイマーと割り込み
+
+[Timer](../../src/timer.rs) は 1 M-cycle で内部カウンタを 4 進めます。TAC で選んだ信号の立ち下がりを検出し、DIV リセットや TAC 変更も同じ規則で処理します。TIMA のオーバーフローから 1 M-cycle 後に TMA を転送し、IF の bit 2 を立てます。
+
+`step()` は命令実行のほか、HALT 中の待機（1 M-cycle）または割り込み受理（5 M-cycles）を行います。`IE & IF` の下位 5 bit に要求があれば復帰し、IME が有効なときだけ優先順位の最も高い 1 件を受理します。EI は次の命令の後、DI と RETI は即時に IME を変更します。
 
 ## シリアル
 
@@ -28,4 +34,4 @@ CLI ── ヘッダー表示 ──► CartridgeHeader / Cartridge
 
 [診断処理](../../src/rom_test.rs)は `Step::serial_start`（開始時の SB）と `Step::serial_bit`（送信線の値）を区別します。転送中に再開始された不完全なバイトは合否に使いません。
 
-起動直後のクロック位相、CPU の割り込み受理、タイマー、PPU、2 台の同期は未実装です。[設計比較](../dmg_core_design.md)と[テスト範囲](TESTING.md)を参照してください。
+起動直後のクロック位相、PPU、2 台の同期は未実装です。[設計比較](../dmg_core_design.md)と[テスト範囲](TESTING.md)を参照してください。
