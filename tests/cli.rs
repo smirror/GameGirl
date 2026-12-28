@@ -57,10 +57,27 @@ fn loads_valid_gb_rom() {
 }
 
 #[test]
+fn loads_banked_cartridges_and_displays_the_controller() {
+    for (path, kind) in [
+        ("mbc1/bits_bank1.gb", "Mbc1 (0x01)"),
+        ("mbc2/ram.gb", "Mbc2 (0x06)"),
+        ("mbc5/rom_512kb.gb", "Mbc5 (0x19)"),
+    ] {
+        let output = Command::new(cli_path())
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .arg(format!("roms/mooneye/emulator-only/{path}"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{path}: {output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains(kind));
+    }
+}
+
+#[test]
 fn prints_header_before_rejecting_unsupported_cartridge_type() {
     let path = temp_path("unsupported.gb");
     let mut bytes = rom_only_bytes();
-    bytes[0x0147] = 0x01;
+    bytes[0x0147] = 0x10; // MBC3 with an unsupported RTC.
     fs::write(&path, bytes).expect("test ROM should be writable");
 
     let output = Command::new(cli_path())
@@ -72,12 +89,12 @@ fn prints_header_before_rejecting_unsupported_cartridge_type() {
 
     assert!(!output.status.success());
     assert!(
-        String::from_utf8_lossy(&output.stdout).contains("cartridge_type: Unsupported(1) (0x01)"),
+        String::from_utf8_lossy(&output.stdout).contains("cartridge_type: Unsupported(16) (0x10)"),
         "stdout should include parsed header, got: {}",
         String::from_utf8_lossy(&output.stdout)
     );
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("unsupported cartridge type: 0x01"),
+        String::from_utf8_lossy(&output.stderr).contains("unsupported cartridge type: 0x10"),
         "stderr should explain unsupported type, got: {}",
         String::from_utf8_lossy(&output.stderr)
     );

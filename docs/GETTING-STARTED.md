@@ -58,7 +58,7 @@ Loaded ROM: 32768 bytes
 | `File must be a .gb or .gbc file` | The path extension is not supported. | Use a file ending in `.gb` or `.gbc`; uppercase variants such as `.GBC` are accepted. |
 | `could not read ROM ...` | The path does not exist or cannot be read. | Check the file path and filesystem permissions. |
 | `ROM is too short ... expected at least 336 bytes` | The file is smaller than the Game Boy cartridge header region. | Use a real Game Boy ROM or a test fixture with at least `0x150` bytes. |
-| `unsupported cartridge type ...` | The ROM uses a cartridge type that is not implemented yet. | Use a ROM-only cartridge for the current emulator foundation. |
+| `unsupported cartridge type ...` | The ROM uses a cartridge type that is not implemented yet. | Check the [supported cartridge types](CONFIGURATION.md). |
 
 ## Next Steps
 

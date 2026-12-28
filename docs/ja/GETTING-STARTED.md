@@ -67,7 +67,7 @@ Header:
 | `File must be a .gb or .gbc file` | 拡張子が未対応です。 | `.gb` / `.gbc` のファイルを使います。`.GBC` のような大文字拡張子も受け付けます。 |
 | `could not read ROM ...` | ファイルが存在しない、または読めません。 | パスと権限を確認します。 |
 | `ROM is too short ... expected at least 336 bytes` | ファイルがカートリッジヘッダー領域より短いです。 | 実 ROM または `0x150` bytes 以上の fixture を使います。 |
-| `unsupported cartridge type ...` | ROM が未対応のカートリッジ種別です。 | 現時点では ROM-only カートリッジを使います。 |
+| `unsupported cartridge type ...` | ROM が未対応のカートリッジ種別です。 | [対応する種別](CONFIGURATION.md)を確認します。 |
 
 ## 次に読むもの
 

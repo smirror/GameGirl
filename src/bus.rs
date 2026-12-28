@@ -116,6 +116,7 @@ impl Bus {
     fn read_mapped(&self, addr: u16) -> u8 {
         match addr {
             0x0000..=0x7FFF => self.cartridge.read_rom(addr),
+            0xA000..=0xBFFF => self.cartridge.read_ram(addr),
             0xC000..=0xDFFF => self.wram[wram_index(addr)],
             0xE000..=0xFDFF => self.wram[echo_wram_index(addr)],
             0x8000..=0x9FFF | 0xFE00..=0xFE9F | 0xFF40 | 0xFF41 | 0xFF44 | 0xFF45 => {
@@ -127,10 +128,10 @@ impl Bus {
             0xFF04..=0xFF07 => self.timer.read(addr),
             0xFF0F => self.interrupt_flags | 0xE0,
             0xFF46 => self.dma.page(),
+            0xFF4D => 0xFF, // KEY1 (CPU speed switch) exists only on CGB.
             0xFF00..=0xFF7F => self.io_registers[io_index(addr)],
             0xFF80..=0xFFFE => self.hram[hram_index(addr)],
             0xFFFF => self.interrupt_enable,
-            _ => 0xFF,
         }
     }
 
@@ -140,6 +141,7 @@ impl Bus {
         }
         match addr {
             0x0000..=0x7FFF => self.cartridge.write_rom(addr, value),
+            0xA000..=0xBFFF => self.cartridge.write_ram(addr, value),
             0xC000..=0xDFFF => self.wram[wram_index(addr)] = value,
             0xE000..=0xFDFF => self.wram[echo_wram_index(addr)] = value,
             0x8000..=0x9FFF | 0xFE00..=0xFE9F | 0xFF40 | 0xFF41 | 0xFF44 | 0xFF45 => {
@@ -156,10 +158,10 @@ impl Bus {
             0xFF04..=0xFF07 => self.timer.write(addr, value),
             0xFF0F => self.interrupt_flags = value & 0x1F,
             0xFF46 => self.dma.start(value),
+            0xFF4D => {}
             0xFF00..=0xFF7F => self.io_registers[io_index(addr)] = value,
             0xFF80..=0xFFFE => self.hram[hram_index(addr)] = value,
             0xFFFF => self.interrupt_enable = value,
-            _ => {}
         }
     }
 }
@@ -384,7 +386,15 @@ mod tests {
     }
 
     #[test]
-    fn unmapped_ranges_read_ff_and_ignore_writes() {
+    fn dmg_does_not_latch_cgb_speed_switch_writes() {
+        let mut bus = bus();
+        assert_eq!(bus.read8(0xFF4D), 0xFF);
+        bus.cpu_write(0xFF4D, 1);
+        assert_eq!(bus.cpu_read(0xFF4D), 0xFF);
+    }
+
+    #[test]
+    fn rom_only_has_no_external_ram() {
         let mut bus = bus();
         bus.write8(0xA000, 0x34);
         assert_eq!(bus.read8(0xA000), 0xFF);

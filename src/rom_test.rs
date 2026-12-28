@@ -24,7 +24,18 @@ impl fmt::Display for Failure {
 
 pub fn run(gb: &mut GameBoy, limit: u64) -> Result<(), Failure> {
     let mut signal = [0; 5];
-    let mut index = 0;
+    for byte in &mut signal {
+        *byte = read_byte(gb, limit)?;
+    }
+    match &signal {
+        b"PASS\n" => Ok(()),
+        b"FAIL\n" => Err(Failure::Explicit),
+        _ => Err(Failure::UnexpectedSignal(signal)),
+    }
+}
+
+fn read_byte(gb: &mut GameBoy, limit: u64) -> Result<u8, Failure> {
+    let mut byte = 0;
     let mut bits = 0;
     while gb.m_cycles() < limit {
         let step = gb
@@ -35,24 +46,16 @@ pub fn run(gb: &mut GameBoy, limit: u64) -> Result<(), Failure> {
             break;
         }
         if let Some(bit) = step.serial_bit {
-            signal[index] = (signal[index] << 1) | u8::from(bit);
+            byte = (byte << 1) | u8::from(bit);
             bits += 1;
             if bits == 8 {
-                bits = 0;
-                index += 1;
-                if index == signal.len() {
-                    return match &signal {
-                        b"PASS\n" => Ok(()),
-                        b"FAIL\n" => Err(Failure::Explicit),
-                        _ => Err(Failure::UnexpectedSignal(signal)),
-                    };
-                }
+                return Ok(byte);
             }
         }
         // A new request may interrupt a partial byte. Observe the wire, not
         // the requested value: an interrupted transfer never sent that byte.
         if step.serial_start.is_some() {
-            signal[index] = 0;
+            byte = 0;
             bits = 0;
         }
     }
@@ -62,7 +65,38 @@ pub fn run(gb: &mut GameBoy, limit: u64) -> Result<(), Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use game_girl::cartridge::Cartridge;
+    use game_girl::cartridge::{load_cartridge_file, Cartridge};
+    use std::path::Path;
+
+    // blargg uses text, not the five-byte protocol. Check the complete
+    // transcript on the serial wire, including every individual subtest.
+    fn check_blargg(name: &str, expected: &[u8], limit: u64) {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("roms/blargg-gb-tests")
+            .join(name)
+            .join(format!("{name}.gb"));
+        let mut gb = GameBoy::new(load_cartridge_file(path).unwrap());
+        for (index, &byte) in expected.iter().enumerate() {
+            let actual = read_byte(&mut gb, limit);
+            assert_eq!(
+                actual,
+                Ok(byte),
+                "{name} byte {index}, PC={:04X}, {} M-cycles",
+                gb.cpu().pc,
+                gb.m_cycles()
+            );
+        }
+    }
+
+    #[test]
+    fn blargg_instr_timing() {
+        check_blargg("instr_timing", b"instr_timing\n\n\nPassed\n", 1_000_000);
+    }
+
+    #[test]
+    fn blargg_cpu_instrs() {
+        check_blargg("cpu_instrs", b"cpu_instrs\n\n01:ok  02:ok  03:ok  04:ok  05:ok  06:ok  07:ok  08:ok  09:ok  10:ok  11:ok  \n\nPassed all tests\n", 80_000_000);
+    }
 
     // Reproducible post-boot ROM-only fixture. No proprietary boot logo.
     fn fixture(message: &[u8]) -> Vec<u8> {

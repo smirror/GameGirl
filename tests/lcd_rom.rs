@@ -69,10 +69,10 @@ fn hello_world_waits_for_vblank_then_copies_both_vram_regions_with_lcd_off() {
 const PASS: [u16; 3] = [0x0305, 0x080D, 0x1522];
 const FAIL: [u16; 3] = [0x4242; 3];
 
-fn assert_report(name: &str, cartridge: Cartridge, report: u16, expected: [u16; 3]) {
+fn assert_report(name: &str, cartridge: Cartridge, report: u16, expected: [u16; 3], limit: u64) {
     let mut gb = GameBoy::new(cartridge);
     // Reserve the last cycle of the budget for LD B,B itself.
-    run_to(&mut gb, name, report, 1_200_000 - 1);
+    run_to(&mut gb, name, report, limit - 1);
     assert_eq!(gb.bus().read8(report), 0x40, "{name}: expected LD B,B");
     assert_eq!(gb.step().unwrap().m_cycles, 1);
     let cpu = gb.cpu();
@@ -92,8 +92,13 @@ fn assert_report(name: &str, cartridge: Cartridge, report: u16, expected: [u16; 
 }
 
 fn check_mooneye(name: &str) {
+    check_suite("acceptance", name);
+}
+
+fn check_suite(suite: &str, name: &str) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("roms/mooneye/acceptance")
+        .join("roms/mooneye")
+        .join(suite)
         .join(name)
         .with_extension("gb");
     let symbols = std::fs::read_to_string(path.with_extension("sym")).unwrap();
@@ -106,7 +111,20 @@ fn check_mooneye(name: &str) {
             u16::from_str_radix(addr, 16).ok()
         })
         .expect("missing quit@serial_dump in mooneye symbols");
-    assert_report(name, load_cartridge_file(path).unwrap(), report, PASS);
+    // The mapper suite sweeps entire register ranges. Its longest case,
+    // mbc2/bits_ramg, needs over 6.2 million M-cycles to report a result.
+    let limit = if suite == "emulator-only" {
+        7_000_000
+    } else {
+        1_200_000
+    };
+    assert_report(
+        name,
+        load_cartridge_file(path).unwrap(),
+        report,
+        PASS,
+        limit,
+    );
 }
 
 #[test]
@@ -121,6 +139,7 @@ fn mooneye_reg_f_reports_a_real_verdict() {
         Cartridge::from_bytes(bad).unwrap(),
         0x4A81,
         FAIL,
+        1_200_000,
     );
 }
 
@@ -146,10 +165,64 @@ fn mooneye_timer_acceptance() {
 }
 
 #[test]
+fn mooneye_banked_cartridges() {
+    for (controller, cases) in [
+        (
+            "mbc1",
+            &[
+                "bits_bank1",
+                "bits_bank2",
+                "bits_mode",
+                "bits_ramg",
+                "multicart_rom_8Mb",
+                "ram_256kb",
+                "ram_64kb",
+                "rom_512kb",
+                "rom_1Mb",
+                "rom_2Mb",
+                "rom_4Mb",
+                "rom_8Mb",
+                "rom_16Mb",
+            ][..],
+        ),
+        (
+            "mbc2",
+            &[
+                "bits_ramg",
+                "bits_romb",
+                "bits_unused",
+                "ram",
+                "rom_512kb",
+                "rom_1Mb",
+                "rom_2Mb",
+            ][..],
+        ),
+        (
+            "mbc5",
+            &[
+                "rom_512kb",
+                "rom_1Mb",
+                "rom_2Mb",
+                "rom_4Mb",
+                "rom_8Mb",
+                "rom_16Mb",
+                "rom_32Mb",
+                "rom_64Mb",
+            ][..],
+        ),
+    ] {
+        for name in cases {
+            check_suite("emulator-only", &format!("{controller}/{name}"));
+        }
+    }
+}
+
+#[test]
 fn mooneye_oam_dma_acceptance() {
     for name in [
         "oam_dma/basic",
         "oam_dma/reg_read",
+        "oam_dma/sources-GS",
         "oam_dma_start",
         "oam_dma_restart",
         "oam_dma_timing",

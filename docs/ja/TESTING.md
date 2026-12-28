@@ -1,7 +1,7 @@
 <!-- generated-by: gsd-doc-writer -->
 # テスト
 
-GameGirl は Cargo 標準のテストで、ROM-only、Bus、CPU の命令と時間、シリアル、CLI を検証します。
+GameGirl は Cargo 標準のテストで、カートリッジのバンク制御、Bus、CPU の命令と時間、シリアル、CLI を検証します。
 
 ## テストフレームワークとセットアップ
 
@@ -51,13 +51,15 @@ cargo run -- --test-rom roms/serial/pass.gb 6000
 cargo run -- --test-rom roms/serial/timer_irq.gb 6000
 cargo test --test serial_rom
 cargo test --test lcd_rom
+cargo test --release blargg
 ```
 
 - [自作 ROM](../../roms/serial/pass.gb) は [生成元](../../src/rom_test.rs)と全バイトを照合します。Boot ROM 後から実行するためのデータで、実機起動用のロゴは含めません。`SC.7` をポーリングし、未接続でも送信線から `PASS\n` を復元します。上限は命令境界で判定し、上限をまたいで完了した場合は時間切れです。
 - [タイマー診断](../../roms/serial/timer_irq.gb)は HALT からの復帰、`0x0050` の処理、RETI 後の PC・SP・IME、WRAM の値を確認します。タイマーだけを止めると時間切れ、書き込む値だけを変えると `FAIL\n` です。
 - [Hello World](../../roms/hello-world/hello-world.asm#L14-L58) は VBlank 待ち、LCD 停止、再開と `Done` 到達を検証します。タイル 1,120 バイトとマップ 576 バイトを転送元と照合し、画面の表示結果は判定しません。
 - [mooneye の対象一覧](../../tests/lcd_rom.rs)にある ROM は `.sym` の `quit@serial_dump` で `LD B,B` を実行したときだけ、BC・DE・HL を判定します。`0305 080D 1522` が合格、`4242 4242 4242` は明示的な失敗です。`reg_f` の入力だけを変えた対照例でも失敗を確認します。タイマーの 13 本には、TAC の変更と分周器の更新順を区別する `rapid_toggle` が含まれます。
-- 対象の mooneye 46 本は `bits/reg_f`、タイマー 13 本、CPU・割り込み 13 本、OAM DMA 5 本、命令のバスアクセス時刻 14 本です。最後のグループは DMA による OAM 制限が解ける時刻を基準に、オペランドやスタックのアクセスが 1 M-cycle ずれていないかを検証します。MBC5 が必要な `oam_dma/sources-GS` は含めません。
+- mooneye 75 本の内訳は `bits/reg_f`、タイマー 13 本、CPU・割り込み 13 本、OAM DMA 6 本、命令のバスアクセス時刻 14 本、バンク制御 28 本です。命令の試験では DMA による OAM 制限が解ける時刻を基準に、アクセスが 1 M-cycle ずれていないかを検証します。バンク制御はレジスタの全値を試すため上限を 7,000,000 M-cycles とします。
+- blargg の `cpu_instrs` 統合版（全 11 項目）と `instr_timing` は MBC1 で実行し、最後の合格通知までのシリアル出力を全バイト比較します。CPU 速度を切り替える KEY1 は DMG には存在せず、読み取り値は `0xFF` です。
 - 命令単体の独立照合では [SingleStepTests/sm83 v1](https://github.com/SingleStepTests/sm83/tree/f9c30210245dd691661db39f5ace022c465ecc2f/v1) を使用しました。実際の `src/cpu.rs` をテスト用の 64 KiB 平坦メモリに接続し、通常命令 242 種と CB 命令 256 種（HALT、STOP、無効命令を除く）各 1,000 ケースで PC、SP、AF、BC、DE、HL、指定メモリと M-cycle ごとの読取・書込・待機を比較し、一致しました。これは別のエミュレータ由来のデータとの一回の照合です。通常の `cargo test` に外部データは必要ありません。IME / IE、実機の周辺回路やゲーム互換性の証明ではありません。
 
 ## 新しいテストを書くとき
@@ -88,4 +90,4 @@ coverage threshold は設定されていません。`tarpaulin`、`llvm-cov`、`
 | `.github/workflows/rust-clippy.yml` | push、pull request、月次 schedule | stable Rust toolchain と clippy を入れ、SARIF 結果を upload します。 |
 | `.github/workflows/dependency-review.yml` | `main` への pull request | `actions/dependency-review-action@v4` を実行します。 |
 
-`--test-rom` は先頭 5 バイトを判定する専用モードです。blargg の文章出力や mooneye のレジスタ通知は別の判定方法を必要とします。
+CI の `Verify ROM loading` は同梱 `.gb` / `.gbc` 全件を通常の CLI で読み込みます。これは起動や実行の合格判定ではありません。`--test-rom` は先頭 5 バイトを判定する専用モードで、blargg や mooneye の合否は上記の Cargo テストで確認します。

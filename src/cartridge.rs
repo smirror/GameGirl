@@ -2,6 +2,9 @@ use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+mod mapper;
+use mapper::Mapper;
+
 pub const MIN_CARTRIDGE_HEADER_LEN: usize = 0x150;
 const ENTRY_POINT_RANGE: Range<usize> = 0x0100..0x0104;
 const LOGO_RANGE: Range<usize> = 0x0104..0x0134;
@@ -17,18 +20,19 @@ const GLOBAL_CHECKSUM_RANGE: Range<usize> = 0x014E..0x0150;
 #[derive(Debug)]
 pub struct Cartridge {
     rom: Vec<u8>,
+    mapper: Mapper,
     pub header: CartridgeHeader,
 }
 
 impl Cartridge {
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, CartridgeError> {
         let header = CartridgeHeader::parse(&bytes)?;
-
-        if let CartridgeType::Unsupported(code) = header.cartridge_type {
-            return Err(CartridgeError::UnsupportedCartridgeType(code));
-        }
-
-        Ok(Self { rom: bytes, header })
+        let mapper = Mapper::new(&header, &bytes)?;
+        Ok(Self {
+            rom: bytes,
+            mapper,
+            header,
+        })
     }
 
     pub fn rom_len(&self) -> usize {
@@ -36,17 +40,25 @@ impl Cartridge {
     }
 
     pub fn read_rom(&self, address: u16) -> u8 {
-        let address = usize::from(address);
-
         if address > 0x7FFF {
             return 0xFF;
         }
-
-        self.rom.get(address).copied().unwrap_or(0xFF)
+        self.rom
+            .get(self.mapper.rom_offset(address))
+            .copied()
+            .unwrap_or(0xFF)
     }
 
-    pub fn write_rom(&mut self, _address: u16, _value: u8) {
-        // ROM-only cartridges do not mutate ROM bytes on writes.
+    pub fn write_rom(&mut self, address: u16, value: u8) {
+        self.mapper.control(address, value);
+    }
+
+    pub fn read_ram(&self, address: u16) -> u8 {
+        self.mapper.read_ram(address)
+    }
+
+    pub fn write_ram(&mut self, address: u16, value: u8) {
+        self.mapper.write_ram(address, value);
     }
 }
 
@@ -97,6 +109,9 @@ impl CartridgeHeader {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CartridgeType {
     RomOnly,
+    Mbc1,
+    Mbc2,
+    Mbc5,
     Unsupported(u8),
 }
 
@@ -104,6 +119,9 @@ impl CartridgeType {
     fn from_code(code: u8) -> Self {
         match code {
             0x00 => Self::RomOnly,
+            0x01..=0x03 => Self::Mbc1,
+            0x05 | 0x06 => Self::Mbc2,
+            0x19..=0x1B => Self::Mbc5,
             other => Self::Unsupported(other),
         }
     }
@@ -273,11 +291,90 @@ mod tests {
     #[test]
     fn rejects_unsupported_cartridge_type() {
         let mut bytes = rom_bytes();
-        bytes[CARTRIDGE_TYPE_OFFSET] = 0x01;
+        bytes[CARTRIDGE_TYPE_OFFSET] = 0x10; // MBC3 with RTC
 
         match Cartridge::from_bytes(bytes) {
-            Err(CartridgeError::UnsupportedCartridgeType(0x01)) => {}
+            Err(CartridgeError::UnsupportedCartridgeType(0x10)) => {}
             other => panic!("expected unsupported cartridge type, got {other:?}"),
+        }
+    }
+
+    fn banked(kind: u8, rom_size: u8, ram_size: u8) -> Cartridge {
+        let mut bytes = vec![0; rom_size_from_code(rom_size).unwrap()];
+        for (bank, data) in bytes.chunks_mut(0x4000).enumerate() {
+            data[..2].copy_from_slice(&(bank as u16).to_le_bytes());
+        }
+        bytes[CARTRIDGE_TYPE_OFFSET] = kind;
+        bytes[ROM_SIZE_OFFSET] = rom_size;
+        bytes[RAM_SIZE_OFFSET] = ram_size;
+        Cartridge::from_bytes(bytes).unwrap()
+    }
+
+    #[test]
+    fn mbc1_mode_switches_the_lower_window_and_ram_without_changing_rom() {
+        let mut cart = banked(3, 6, 3);
+        cart.write_rom(0x2000, 0x20);
+        cart.write_rom(0x4000, 2);
+        assert_eq!((cart.read_rom(0), cart.read_rom(0x4000)), (0, 65));
+        cart.write_ram(0xA000, 0xFF);
+        cart.write_rom(0x0000, 0x1A);
+        assert_eq!(cart.read_ram(0xA000), 0);
+        cart.write_ram(0xA000, 7);
+        cart.write_rom(0x6000, 1);
+        assert_eq!((cart.read_rom(0), cart.read_rom(0x4000)), (64, 65));
+        cart.write_ram(0xA000, 8);
+        cart.write_rom(0x6000, 0);
+        assert_eq!(cart.read_ram(0xA000), 7);
+        cart.write_rom(0, 0);
+        assert_eq!(cart.read_ram(0xA000), 0xFF);
+    }
+
+    #[test]
+    fn mbc2_decodes_address_bit_eight_and_mirrors_nibble_ram() {
+        let mut cart = banked(5, 3, 0);
+        cart.write_rom(0x0100, 0x0A);
+        assert_eq!(cart.read_rom(0x4000), 10);
+        assert_eq!(cart.read_ram(0xA000), 0xFF);
+        cart.write_rom(0x2000, 0x0A);
+        cart.write_ram(0xA1FF, 0x42);
+        assert_eq!(cart.read_ram(0xBFFF), 0xF2);
+        cart.write_rom(0x2100, 0);
+        assert_eq!(cart.read_rom(0x4000), 1);
+    }
+
+    #[test]
+    fn mbc5_has_nine_rom_bank_bits_bank_zero_and_independent_ram_banks() {
+        let mut cart = banked(0x1B, 8, 4);
+        cart.write_rom(0x3000, 1);
+        cart.write_rom(0x2000, 0xFF);
+        assert_eq!((cart.read_rom(0x4000), cart.read_rom(0x4001)), (255, 1));
+        cart.write_rom(0x3000, 0);
+        cart.write_rom(0x2000, 0);
+        assert_eq!(cart.read_rom(0x4000), 0);
+        cart.write_rom(0, 0x0A);
+        for bank in 0..16 {
+            cart.write_rom(0x4000, bank);
+            cart.write_ram(0xBFFF, bank);
+        }
+        for bank in 0..16 {
+            cart.write_rom(0x4000, bank);
+            assert_eq!(cart.read_ram(0xBFFF), bank);
+        }
+    }
+
+    #[test]
+    fn truncated_banked_images_and_absent_ram_read_as_open_bus() {
+        for kind in [0x01, 0x19] {
+            let mut bytes = rom_bytes();
+            bytes[CARTRIDGE_TYPE_OFFSET] = kind;
+            bytes[ROM_SIZE_OFFSET] = 5;
+            bytes[RAM_SIZE_OFFSET] = 3; // A type without RAM cannot gain RAM from this field.
+            let mut cart = Cartridge::from_bytes(bytes).unwrap();
+            cart.write_rom(0, 0x0A);
+            cart.write_rom(0x2000, 0xFF);
+            cart.write_ram(0xA000, 7);
+            assert_eq!(cart.read_rom(0x4000), 0xFF);
+            assert_eq!(cart.read_ram(0xA000), 0xFF);
         }
     }
 

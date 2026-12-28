@@ -49,7 +49,7 @@ Pass a ROM path to inspect its header, or `--test-rom <path> [max-m-cycles]` to 
 | ROM path extension | Yes | Extension must be `.gb` or `.gbc`, case-insensitive. | Prints `File must be a .gb or .gbc file` and exits with failure. |
 | ROM file readability | Yes | `std::fs::read` must successfully read the file. | Returns a `CartridgeError::Io` message. |
 | ROM header length | Yes | ROM must be at least `MIN_CARTRIDGE_HEADER_LEN` bytes. | Returns a `CartridgeError::TooShort` message. |
-| Cartridge type | Yes | Type code `0x00` is accepted as ROM-only. | Other type codes return `CartridgeError::UnsupportedCartridgeType`. |
+| Cartridge type | Yes | `0x00` ROM-only, `0x01–03` MBC1, `0x05–06` MBC2, `0x19–1B` MBC5 without rumble. | Other type codes return `CartridgeError::UnsupportedCartridgeType`. |
 | ROM size code | Yes | Codes `0x00` through `0x08` are supported. | Other codes return `CartridgeError::UnsupportedRomSize`. |
 | RAM size code | Yes | Codes `0x00` through `0x05` are supported. | Other codes return `CartridgeError::UnsupportedRamSize`. |
 

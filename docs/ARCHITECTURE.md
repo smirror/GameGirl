@@ -14,7 +14,7 @@ CLI ── inspect ──────► CartridgeHeader / Cartridge
 ```
 
 - [main.rs](../src/main.rs) checks arguments and extensions. Inspection prints the header even for unsupported cartridge types. Test mode passes the result of `load_cartridge_file` to `GameBoy::new`.
-- [cartridge.rs](../src/cartridge.rs) owns the bytes and parsed header. It supports fixed ROM-only reads and returns `CartridgeError` for short headers and unsupported formats.
+- [cartridge.rs](../src/cartridge.rs) owns the bytes and parsed header. It returns `CartridgeError` for short headers and unsupported formats. The [mapper](../src/cartridge/mapper.rs) controls the ROM windows and external RAM for ROM-only, MBC1, MBC2 and non-rumble MBC5. ROM reads are bounds-checked. A repeated header logo in bank 16 of a 1 MiB MBC1 cartridge is a heuristic for MBC1M wiring. MBC2 has 512 four-bit cells even when the header declares no external RAM. RAM is volatile; no battery saves or RTC yet.
 - [gameboy.rs](../src/gameboy.rs) owns the CPU and Bus. It starts at `PC=0x0100` with post-boot DMG registers; it does not run a boot ROM.
 
 ## Instructions and time

@@ -19,9 +19,9 @@
 | --- | --- |
 | 最初の画面 | Hello World の背景を 160×144 のバッファに描き、期待画像と比較してからウィンドウに表示する。 |
 | 操作できる DMG | [OAM DMA](../src/dma.rs) の転送と開始・再開始タイミングは検証済み。Window、スプライトの優先順位と行制限、Joypad と入力割り込みを実装し、ROM-only のソフトで入力に応じた画面変化を確認する。 |
-| CPU の互換性 | 描画を待たず MBC1 のバンク切り替えを検証する。同梱の [cpu_instrs](../roms/blargg-gb-tests/cpu_instrs/) は個別版も、[instr_timing](../roms/blargg-gb-tests/instr_timing/) も種別 `0x01`。通常・CB 命令、分岐時間、HALT bug を個別 ROM と単体テストで詰める。 |
+| CPU の互換性 | MBC1 で [cpu_instrs](../roms/blargg-gb-tests/cpu_instrs/) の全 11 項目と [instr_timing](../roms/blargg-gb-tests/instr_timing/) のシリアル出力を検証済み。STOP、割り込み受付中の競合、実機の起動タイミングは別に検証する。 |
 | 通信・周辺機器 | [接続口の設計比較](../docs/dmg_core_design.md)をもとに、未接続、2 台の通信、プリンタ初期化を同じ本体で試す。カメラや振動は通信ポートではなく Cartridge 側で扱う。 |
-| セーブ | MBC3 / RTC、MBC5 に対応し、バッテリー付き外部 RAM が再起動後に復元されることを確認する。 |
+| セーブ | [MBC1・MBC2・振動なしの MBC5](../src/cartridge/mapper.rs) のバンク切り替えと RAM は実装済み。MBC3 / RTC とバッテリー付き RAM の永続化に対応し、再起動後の復元を確認する。 |
 | 音声 | APU の矩形波 2 系統、波形、ノイズを [dmg_sound](../roms/blargg-gb-tests/dmg_sound/) で検証してから音声出力につなぐ。 |
 
 CGB 固有のメモリバンク、パレット、倍速動作は DMG の回帰テストが安定してから扱う。

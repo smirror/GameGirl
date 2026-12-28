@@ -1,7 +1,7 @@
 <!-- generated-by: gsd-doc-writer -->
 # Testing
 
-Cargo tests cover ROM-only cartridges, Bus routing, instruction timing, serial transfers and the CLI.
+Cargo tests cover fixed and banked cartridges, Bus routing, instruction timing, serial transfers and the CLI.
 
 ## Test Framework And Setup
 
@@ -21,7 +21,9 @@ Run `cargo run -- --test-rom roms/serial/pass.gb 6000` to execute the [post-boot
 
 `cargo test --test lcd_rom` checks both complete VRAM transfers in Hello World, not rendered pixels. For each selected mooneye ROM it finds `quit@serial_dump` in the corresponding `.sym`, executes `LD B,B`, and verifies BC, DE and HL. A deliberately changed input to `bits/reg_f` must produce the failure signature. Host-side budgets are measured in M-cycles, not wall time. The [independent instruction comparison](ja/TESTING.md) used a flat memory bus, not hardware.
 
-The mooneye selection contains 46 ROMs: `bits/reg_f`, 13 timer cases, 13 CPU/interrupt cases, 5 OAM DMA cases and 14 instruction bus timing cases. The last group uses the point at which DMA releases OAM to distinguish neighboring CPU cycles. `oam_dma/sources-GS` requires MBC5 and is not included.
+The 75 mooneye ROMs include `bits/reg_f`, 13 timer cases, 13 CPU/interrupt cases, 6 OAM DMA cases, 14 instruction bus timing cases and 28 mapper tests. The instruction timing tests use the point at which DMA releases OAM to distinguish neighboring CPU cycles. The mapper tests have a separate 7,000,000 M-cycle limit for register sweeps.
+
+`cargo test --release blargg` compares the full serial transcript of the combined `cpu_instrs` (11 subtests) and `instr_timing` MBC1 ROMs. This is separate from the CLI's five-byte diagnostic protocol.
 
 ## Running Tests
 
@@ -84,4 +86,4 @@ No coverage threshold is configured. There is no `tarpaulin`, `llvm-cov`, `grcov
 | `.github/workflows/rust-clippy.yml` | Push, pull request, and a monthly schedule | Installs the stable Rust toolchain with clippy and uploads SARIF results. |
 | `.github/workflows/dependency-review.yml` | Pull request to `main` | Runs `actions/dependency-review-action@v4`. |
 
-Only the named fixtures in the test sources are regression targets. In particular, these results do not cover the entire mooneye suite or blargg's MBC1 ROMs.
+CI also invokes the normal CLI on every `.gb` and `.gbc` in the repository. Successful loading does not imply successful execution. Only the named fixtures in the test sources are execution regressions.

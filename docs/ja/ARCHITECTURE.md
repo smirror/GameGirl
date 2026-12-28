@@ -14,7 +14,8 @@ CLI ── ヘッダー表示 ──► CartridgeHeader / Cartridge
 ```
 
 - [main.rs](../../src/main.rs) は拡張子と引数を検査します。通常はヘッダーを表示し、未対応の種別でも種別コードを確認できます。`--test-rom` では `load_cartridge_file` で読み込んだ `Cartridge` を `GameBoy::new` に渡します。
-- [cartridge.rs](../../src/cartridge.rs) はバイト列とヘッダーを所有し、ROM-only の固定領域を扱います。短い入力や未対応形式は `CartridgeError` です。
+- [cartridge.rs](../../src/cartridge.rs) はバイト列とヘッダーを所有します。短い入力や未対応形式は `CartridgeError` です。
+- [バンク制御](../../src/cartridge/mapper.rs) は ROM-only、MBC1、MBC2、振動なしの MBC5 に対応します。ROM の読み出しは範囲を確認し、欠けた部分を `0xFF` とします。1 MiB の MBC1 でバンク 16 にも同じロゴがあれば MBC1M 配線と推定します。MBC2 は外部 RAM のヘッダー設定にかかわらず 512 × 4 bit の内蔵 RAM を使います。RAM の永続化と RTC は未対応です。
 - [gameboy.rs](../../src/gameboy.rs) は CPU と Bus を所有します。Boot ROM は実行せず、DMG の起動後を想定したレジスタ値と `PC=0x0100` から開始します。
 
 ## 命令と時間

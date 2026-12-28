@@ -1,6 +1,6 @@
 # GameGirl
 
-Rust で作る初代 Game Boy（DMG）エミュレータです。ROM-only のプログラムを画面なしで実行し、シリアル通信、タイマー割り込み、LCD の進行と VRAM の内容を検証できます。画面描画・ゲーム操作にはまだ対応していません。
+Rust で作る初代 Game Boy（DMG）エミュレータです。ROM-only・MBC1・MBC2・MBC5（振動なし）のプログラムを画面なしで実行し、シリアル通信、タイマー割り込み、LCD の進行と VRAM の内容を検証できます。画面描画・ゲーム操作にはまだ対応していません。
 
 ## 試す
 
@@ -11,10 +11,11 @@ cargo run -- roms/hello-world/hello-world.gb          # ヘッダー表示のみ
 cargo run -- --test-rom roms/serial/pass.gb 6000     # 送信線から PASS を検出
 cargo run -- --test-rom roms/serial/timer_irq.gb 6000 # HALT → タイマー割り込み → RETI
 cargo test --test lcd_rom                             # Hello World と mooneye
+cargo test --release blargg                           # CPU 命令・タイミングの診断
 cargo test
 ```
 
-[ROM 統合テスト](tests/lcd_rom.rs)では Hello World が VBlank を待って転送するタイルとマップを全バイト照合します。mooneye は ROM ごとの結果通知位置でレジスタを確認します。
+[ROM 統合テスト](tests/lcd_rom.rs)では Hello World が VBlank を待って転送するタイルとマップを全バイト照合します。mooneye は ROM ごとの結果通知位置でレジスタを確認します。blargg の `cpu_instrs` と `instr_timing` は送信内容を照合します。カートリッジ RAM は実行中のみ保持し、セーブの永続化には未対応です。
 
 `--test-rom <ROM> [上限M-cycle数]` は、送信が完了した先頭 5 バイトが `PASS\n` のときだけ成功します。`FAIL\n`、想定外の信号、未実装命令、時間切れは PC と経過時間を表示して失敗します。上限は既定で 1,000,000 M-cycles、判定は命令境界です。既存のすべてのテスト ROM に共通する合否判定ではありません。
 
