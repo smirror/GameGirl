@@ -1,6 +1,7 @@
 mod browser;
 mod devices;
 mod input;
+mod intro;
 mod linked;
 mod session;
 
@@ -392,8 +393,13 @@ pub fn run(launch: Launch<'_>, options: Desktop<'_>) -> Result<(), String> {
         HEIGHT + 48
     };
     let video = sdl.video()?;
-    let window = video
-        .window("GameGirl", width, height)
+    let show_intro = options.show_intro(launch);
+    let mut builder = video.window("GameGirl", width, height);
+    if show_intro {
+        // Keep renderer setup out of the visible 2.3-second timeline.
+        builder.hidden();
+    }
+    let window = builder
         .position_centered()
         .build()
         .map_err(|e| e.to_string())?;
@@ -401,6 +407,17 @@ pub fn run(launch: Launch<'_>, options: Desktop<'_>) -> Result<(), String> {
     let creator = canvas.texture_creator();
     let mut texture = screen_texture(&creator)?;
     let mut events = sdl.event_pump()?;
+    if let (true, View::Solo(player)) = (show_intro, &mut view) {
+        if intro::play(
+            &mut canvas,
+            &mut events,
+            &mut player.input,
+            player.output.as_mut(),
+            intro::CRYSTAL_GB,
+        )? {
+            return Ok(());
+        }
+    }
     let period = Duration::from_secs_f64(FRAME_M_CYCLES as f64 / DMG_M_CYCLES_PER_SECOND);
     let mut deadline = Instant::now();
     let mut shown = String::new();

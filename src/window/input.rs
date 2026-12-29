@@ -259,13 +259,17 @@ impl Input {
 
     #[cfg(test)]
     pub(super) fn for_test() -> Self {
-        Self::with_opener(DEFAULTS, |_| None)
+        Self::with_opener(DEFAULTS, |index| Some((index, Pad::new(|_, _| {}))))
     }
 
     fn connect(&mut self, index: u32) {
         if let Some((id, pad)) = (self.open)(index) {
             self.pads.entry(id).or_insert(pad);
         }
+    }
+
+    pub(super) fn accepts_pad(&self, which: u32) -> bool {
+        self.focused && self.pads.contains_key(&which)
     }
 
     // Keep hotplug state current while the launcher has no active machine.

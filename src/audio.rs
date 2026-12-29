@@ -1,6 +1,6 @@
 //! Optional host audio. Queuing and wall-clock waits never change device time.
 use game_girl::{GameBoy, AUDIO_SAMPLE_RATE};
-use sdl2::audio::{AudioQueue, AudioSpecDesired, AudioStatus};
+use sdl2::audio::{AudioFormat, AudioQueue, AudioSpecDesired, AudioStatus};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -21,6 +21,13 @@ impl Output {
             samples: Some(512),
         };
         let queue = audio.open_queue(None, &spec)?;
+        let obtained = queue.spec();
+        if obtained.freq != AUDIO_SAMPLE_RATE as i32
+            || obtained.channels != 2
+            || obtained.format != AudioFormat::s16_sys()
+        {
+            return Err(format!("Unsupported audio output: {obtained:?}"));
+        }
         eprintln!(
             "Audio: {} ({} Hz, stereo)",
             audio.current_audio_driver(),
@@ -31,6 +38,26 @@ impl Output {
             samples: Vec::new(),
             peer: Vec::new(),
         })
+    }
+
+    pub(crate) fn intro_latency(&self) -> Duration {
+        // SDL2 exposes the callback size, not the DAC clock. On CoreAudio the
+        // captured second attack trailed the merged frame by 41–48 ms with
+        // 512-frame callbacks. Other backends use one block as an estimate.
+        let blocks = match self.queue.subsystem().current_audio_driver() {
+            "coreaudio" => 4.0,
+            _ => 1.0,
+        };
+        let spec = self.queue.spec();
+        Duration::from_secs_f64(blocks * f64::from(spec.samples) / f64::from(spec.freq))
+    }
+
+    // The device starts paused. Queue the full timed track once, outside the
+    // game's 100 ms backlog policy. No game samples are submitted during it.
+    pub(crate) fn start_intro(&self, samples: &[i16]) -> Result<(), String> {
+        self.queue.queue_audio(samples)?;
+        self.queue.resume();
+        Ok(())
     }
 
     pub(crate) fn submit(&mut self, gb: &mut GameBoy) -> Result<(), String> {

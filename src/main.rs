@@ -11,6 +11,21 @@ use std::process::ExitCode;
 use game_girl::cartridge::{load_cartridge_file, CartridgeHeader};
 use game_girl::GameBoy;
 
+fn usage(program: &str) -> String {
+    format!(
+        "Usage: {program} <rom.gb|rom.gbc>
+       {program} --test-rom <rom.gb> [max-m-cycles]
+       {program} --window [--audio] [--controls FILE] [--skip-intro] [--resume] [--save-state] <rom.gb> [max-frames]
+       {program} --window (--camera NAME | --printer QUEUE) <diagnostic.gb> [max-frames]
+       {program} --gui [--audio] [--controls FILE] [--skip-intro] [directory] (feature: window)
+       {program} --link [--audio] [--controls FILE] [--controls2 FILE] [directory]
+       {program} --link [options] [--resume] [--save-state] <p1.gb> <p2.gb> [max-frames]
+
+--skip-intro  Skip the 2.3 s desktop intro (also skipped for --resume and max-frames).
+              Enter/Z or controller Start/A skips during playback. Sound requires --audio."
+    )
+}
+
 fn main() -> ExitCode {
     let mut args = env::args();
     let program = args.next().unwrap_or_else(|| "game_girl".to_string());
@@ -26,6 +41,10 @@ fn main() -> ExitCode {
                 }
             };
         }
+        [flag] if matches!(flag.as_str(), "--help" | "-h") => {
+            println!("{}", usage(&program));
+            return ExitCode::SUCCESS;
+        }
         [path] if path != "--test-rom" => (path, None),
         [flag, path, rest @ ..] if flag == "--test-rom" && rest.len() <= 1 => {
             let limit = match positive_limit(rest.first(), "M-cycle") {
@@ -38,15 +57,7 @@ fn main() -> ExitCode {
             (path, Some(limit))
         }
         _ => {
-            eprintln!("Usage: {program} <rom.gb|rom.gbc>");
-            eprintln!("       {program} --test-rom <rom.gb> [max-m-cycles]");
-            eprintln!("       {program} --window [--audio] [--controls FILE] [--resume] [--save-state] <rom.gb> [max-frames]");
-            eprintln!("       {program} --window (--camera NAME | --printer QUEUE) <diagnostic.gb> [max-frames]");
-            eprintln!(
-                "       {program} --gui [--audio] [--controls FILE] [directory] (feature: window)"
-            );
-            eprintln!("       {program} --link [--audio] [--controls FILE] [--controls2 FILE] [directory]");
-            eprintln!("       {program} --link [options] [--resume] [--save-state] <p1.gb> <p2.gb> [max-frames]");
+            eprintln!("{}", usage(&program));
             return ExitCode::FAILURE;
         }
     };
@@ -80,6 +91,10 @@ fn run_window(mode: &str, args: &[String]) -> Result<(), String> {
         rest = match flag.as_str() {
             "--audio" => {
                 options.audio = true;
+                tail
+            }
+            "--skip-intro" if mode != "--link" => {
+                options.skip_intro = true;
                 tail
             }
             "--resume" if !gui => {
@@ -174,6 +189,7 @@ enum Launch<'a> {
 #[derive(Default)]
 struct Desktop<'a> {
     audio: bool,
+    skip_intro: bool,
     controls: Option<&'a Path>,
     controls2: Option<&'a Path>,
     camera: Option<&'a str>,
@@ -184,6 +200,14 @@ struct Desktop<'a> {
 }
 
 impl Desktop<'_> {
+    #[cfg(feature = "window")]
+    fn show_intro(&self, launch: Launch<'_>) -> bool {
+        matches!(launch, Launch::Library(_) | Launch::Single(_))
+            && self.limit.is_none()
+            && !self.resume
+            && !self.skip_intro
+    }
+
     // A snapshot has no matching host printer transfer or camera session.
     // The same rule must apply to --resume and in-window load shortcuts.
     fn check_restore(&self) -> Result<(), String> {
@@ -277,4 +301,36 @@ fn format_bytes(bytes: &[u8]) -> String {
         .map(|byte| format!("{byte:02X}"))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(all(test, feature = "window"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn intro_is_only_for_single_player_launches() {
+        let options = Desktop::default();
+        let dir = Path::new(".");
+        let rom = Path::new("game.gb");
+        assert!(options.show_intro(Launch::Library(dir)));
+        assert!(options.show_intro(Launch::Single(rom)));
+        assert!(!options.show_intro(Launch::LinkLibrary(dir)));
+        assert!(!options.show_intro(Launch::Pair(rom, rom)));
+    }
+
+    #[test]
+    fn intro_skips_limited_resumed_and_opted_out_launches() {
+        let game = Launch::Single(Path::new("game.gbc"));
+        let mut options = Desktop::default();
+        assert!(options.show_intro(game));
+        options.limit = Some(1);
+        assert!(!options.show_intro(game));
+        options.limit = None;
+        options.resume = true;
+        assert!(!options.show_intro(game));
+        options.resume = false;
+        options.skip_intro = true;
+        assert!(!options.show_intro(game));
+        assert!(!options.show_intro(Launch::Library(Path::new("."))));
+    }
 }

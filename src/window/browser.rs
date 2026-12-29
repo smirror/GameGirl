@@ -73,7 +73,9 @@ impl Browser {
         let last = self.entries.len().saturating_sub(1);
         match event {
             Event::KeyDown {
-                keycode: Some(key), ..
+                keycode: Some(key),
+                repeat,
+                ..
             } => {
                 self.error = None;
                 match key {
@@ -84,6 +86,8 @@ impl Browser {
                     Keycode::Backspace | Keycode::Left => {
                         return self.enter(self.dir.parent()?.to_owned())
                     }
+                    // Holding Enter to skip startup must not select a ROM.
+                    Keycode::Return if repeat => return None,
                     Keycode::Return | Keycode::Right => {
                         return self.enter(self.entries.get(self.selected)?.clone())
                     }

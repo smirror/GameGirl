@@ -8,6 +8,18 @@ fn cli_path() -> &'static str {
 }
 
 #[test]
+fn help_explains_how_to_skip_the_intro_without_opening_a_display() {
+    let output = Command::new(cli_path()).arg("--help").output().unwrap();
+    assert!(output.status.success());
+    let help = String::from_utf8(output.stdout).unwrap();
+    for mode in ["--gui", "--window"] {
+        assert!(help
+            .lines()
+            .any(|line| line.contains(mode) && line.contains("--skip-intro")));
+    }
+}
+
+#[test]
 fn window_rejects_invalid_frame_limits_before_opening_a_display() {
     for count in ["0", "-1", "abc"] {
         let output = Command::new(cli_path())
@@ -33,15 +45,40 @@ fn headless_build_explains_how_to_enable_the_window() {
 
 #[cfg(feature = "window")]
 #[test]
-fn window_cli_presents_hello_world_then_exits_at_the_limit() {
-    let output = Command::new(cli_path())
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .env("SDL_VIDEODRIVER", "dummy")
-        .env("SDL_RENDER_DRIVER", "software")
-        .args(["--window", "roms/hello-world/hello-world.gb", "5"])
-        .output()
-        .unwrap();
+fn window_cli_validates_rom_before_opening_opt_in_audio() {
+    let run = |flags: &[&str], rom: &std::path::Path| {
+        Command::new(cli_path())
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .env("SDL_VIDEODRIVER", "dummy")
+            .env("SDL_RENDER_DRIVER", "software")
+            .env("SDL_AUDIODRIVER", "nonexistent-audio-driver")
+            .arg("--window")
+            .args(flags)
+            .arg(rom)
+            .arg("5")
+            .output()
+            .unwrap()
+    };
+    let hello = std::path::Path::new("roms/hello-world/hello-world.gb");
+    let output = run(&[], hello);
     assert!(output.status.success(), "{output:?}");
+
+    let output = run(&["--skip-intro", "--audio"], hello);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("nonexistent-audio-driver"),
+        "{output:?}"
+    );
+
+    let invalid = temp_path("invalid.gb");
+    fs::write(&invalid, [0; 3]).unwrap();
+    let output = run(&["--audio"], &invalid);
+    fs::remove_file(invalid).unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("ROM is too short"),
+        "{output:?}"
+    );
 }
 
 #[cfg(feature = "window")]
@@ -78,7 +115,7 @@ fn window_audio_and_battery_survive_restart_without_touching_raw_saves() {
             .env("SDL_VIDEODRIVER", "dummy")
             .env("SDL_RENDER_DRIVER", "software")
             .env("SDL_AUDIODRIVER", "dummy")
-            .args(["--window", "--audio"])
+            .args(["--window", "--audio", "--skip-intro"])
             .arg(&rom)
             .arg("3")
             .output()
@@ -132,6 +169,7 @@ fn snapshots_and_controls_survive_restarts_and_reject_invalid_files_in_place() {
             .env("SDL_RENDER_DRIVER", "software")
             .args([
                 "--window",
+                "--skip-intro",
                 "--controls",
                 "controls.txt",
                 flag,
