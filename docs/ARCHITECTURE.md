@@ -11,6 +11,7 @@ The [CLI](../src/main.rs) selects the mode. The [library](../src/lib.rs) emulate
 | ROM path | Print the [header](../src/cartridge.rs) and check cartridge support without running the CPU. |
 | `--test-rom` | The [runner](../src/rom_test.rs) observes serial output and a CPU cycle budget. |
 | `--window` or `--gui` | The [SDL2 frontend](../src/window.rs) handles input, presentation, audio and saves. The [browser](../src/window/browser.rs) pauses gameplay while open. |
+| `--link` or F2 in the initial `--gui` browser | The [linked frontend](../src/window/linked.rs) runs two machines side by side, routes input by player and mixes their audio. |
 
 [GameBoy](../src/gameboy.rs) owns the CPU and Bus. It starts at `PC=0x0100` with post-boot registers, without running a boot ROM. `new` selects DMG or CGB from the header; `new_dmg` and `new_cgb` override it. WRAM has a deterministic, nonuniform initial pattern rather than all zeros or a replica of any one console.
 
@@ -28,6 +29,8 @@ Each [CPU](../src/cpu.rs) read, write or idle cycle advances the [Bus](../src/bu
 The [mapper](../src/cartridge/mapper.rs) controls ROM banks, RAM and cartridge devices. Missing ROM bytes read as `0xFF`. A repeated logo in bank 16 of a 1 MiB MBC1 ROM suggests MBC1M wiring. MBC2 has 512 four-bit cells regardless of the RAM size code.
 
 [BatterySave](../src/save.rs) persists RAM and the [MBC3 RTC](../src/cartridge/rtc.rs). The RTC advances during STOP and, unless halted, adds nonnegative elapsed host seconds on battery restore. A [snapshot](../src/state.rs) instead restores the machine at a step boundary. Decoding uses a separate candidate and only replaces the live machine on success. The [session](../src/window/session.rs) manages [save files](CONFIGURATION.md#save-files).
+
+A [paired snapshot](../src/save/linked.rs) stores both machines in ROM order, the cable connection and each serial latch timestamp (`serial.latched_at`). Preserving the timestamps lets a transfer resume between the two halves of an in-flight edge.
 
 ## LCD timing and DMA
 

@@ -37,6 +37,17 @@ The [runner](../src/rom_test.rs) reconstructs bits on the outgoing line. Only `P
 
 `cargo test --features window window` compares the 640×576 software surface against the scaled image and checks CLI exit with dummy video. Injected SDL events are not physical keyboard or OS focus tests.
 
+## Local link
+
+```sh
+cargo test --features window --test link_window --test linked_save
+cargo test --test device_roms link_roms
+```
+
+[Window tests](../tests/link_window.rs) check argument handling, byte exchange, paired resume and separate batteries when both players use the same ROM. [Paired save tests](../tests/linked_save.rs) restore midway through the last serial edge and reject swapped, mismatched or corrupt slots without overwriting them.
+
+The [demo test](../tests/device_roms.rs) checks that each screen responds only to the peer's A button and recovers after reconnection. See the [link demo](CONFIGURATION.md#link-demo) to try it. These checks do not establish retail game link compatibility or verify live devices.
+
 ## Games and resume
 
 The [game check](../examples/verify_games.rs) is separate from the regression suite. It needs the two specific, unbundled MIT games listed with [versions and hashes](ja/TESTING.md#実ゲームと再開).

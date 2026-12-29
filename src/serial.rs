@@ -22,7 +22,7 @@ impl Default for Pins {
 pub(crate) struct Serial {
     pub(crate) input: Pins,
     pub(crate) latched: Pins,
-    // Cable scheduling is relative to the connected peer, not snapshot state.
+    // Only paired snapshots retain latched_at. Each step predicts external_edge.
     // Times are in half base M-cycles so double-speed edges stay exact.
     pub(crate) latched_at: Option<u128>,
     pub(crate) external_edge: Option<u128>,

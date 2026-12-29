@@ -8,7 +8,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub(super) struct Session {
     pub(super) path: PathBuf,
     pub(super) gb: GameBoy,
-    battery: Option<BatterySave>,
+    battery: Option<(PathBuf, BatterySave)>,
+}
+
+pub(super) enum Seat {
+    Left,
+    Right,
 }
 
 fn sibling(path: &Path, suffix: &str) -> PathBuf {
@@ -26,16 +31,28 @@ fn now() -> Result<u64, String> {
 
 impl Session {
     pub(super) fn open(path: &Path, camera: Option<&str>) -> Result<Self, String> {
+        Self::with_battery(path, camera, ".ggsav")
+    }
+
+    // Give each seat its own slot even when both players choose the same file.
+    pub(super) fn linked(path: &Path, seat: Seat) -> Result<Self, String> {
+        let suffix = match seat {
+            Seat::Left => ".p1.ggsav",
+            Seat::Right => ".p2.ggsav",
+        };
+        Self::with_battery(path, None, suffix)
+    }
+
+    fn with_battery(path: &Path, camera: Option<&str>, suffix: &str) -> Result<Self, String> {
         if !crate::is_supported_rom_path(path) || !path.is_file() {
             return Err("Choose a .gb or .gbc file".into());
         }
         let mut cart = load_cartridge_file(path).map_err(|e| e.to_string())?;
-        let save = sibling(path, ".ggsav");
         let battery = if cart.has_battery() {
-            Some(
-                BatterySave::load(&save, &mut cart, now()?)
-                    .map_err(|e| format!("could not load '{}': {e}", save.display()))?,
-            )
+            let save = sibling(path, suffix);
+            let handle = BatterySave::load(&save, &mut cart, now()?)
+                .map_err(|e| format!("could not load '{}': {e}", save.display()))?;
+            Some((save, handle))
         } else {
             None
         };
@@ -53,13 +70,9 @@ impl Session {
     }
 
     pub(super) fn flush(&mut self) -> Result<(), String> {
-        if let Some(save) = &mut self.battery {
-            save.flush(self.gb.bus().cartridge(), now()?).map_err(|e| {
-                format!(
-                    "could not save '{}': {e}",
-                    sibling(&self.path, ".ggsav").display()
-                )
-            })?;
+        if let Some((path, save)) = &mut self.battery {
+            save.flush(self.gb.bus().cartridge(), now()?)
+                .map_err(|e| format!("could not save '{}': {e}", path.display()))?;
         }
         Ok(())
     }

@@ -109,6 +109,85 @@ fn tiles(cols: usize, rows: usize, pixel: impl Fn(usize, usize) -> u8) -> Vec<u8
     data
 }
 
+/// Show the *peer's* A button. A valid byte inverts the label when held;
+/// missing clock or open data line blanks the LCD until the next good byte.
+pub fn link(internal: bool) -> Vec<u8> {
+    let mut rom = start(if internal { "GG LINK P1" } else { "GG LINK P2" }, 0, 0);
+    let digit = if internal {
+        [14, 17, 1, 2, 4, 8, 31] // P1 watches P2
+    } else {
+        [4, 12, 4, 4, 4, 4, 14]
+    };
+    let label = [
+        [30, 17, 17, 30, 16, 16, 16],
+        digit,
+        [0; 7],
+        [14, 17, 17, 31, 17, 17, 17],
+    ];
+    let image = tiles(12, 4, |x, y| {
+        let (col, row) = (x % 24 / 4, y / 4);
+        if col < 5 && row < 7 {
+            3 * ((label[x / 24][row] >> (4 - col)) & 1)
+        } else {
+            0
+        }
+    });
+    display(&mut rom, TILES, 12, 4);
+    rom.extend([0x3E, 0x10, 0xE0, 0x00]); // select action buttons
+    let poll = rom.len() as u16;
+    rom.extend([
+        0xF0, 0x44, 0xFE, 112, 0x30, 0xFA, // next frame: wait for LY < 112
+        0xF0, 0x44, 0xFE, 112, 0x38, 0xFA, // wait for LY >= 112
+        0xAF, 0xE0, 2, // cancel any incomplete transfer
+        0xF0, 0, 0xE6, 1, 0xF6, 0xA0, 0xE0, 1, // SB = $A0 (held) / $A1 (up)
+    ]);
+    if internal {
+        rom.extend([0; 12]); // let P2 arm its external clock first
+    }
+    rom.extend([
+        0x3E,
+        if internal { 0x81 } else { 0x80 },
+        0xE0,
+        2, // start SC
+        0xF0,
+        0x44,
+        0xFE,
+        144,
+        0x38,
+        0xFA, // VBlank is also the receive deadline
+        0x06,
+        0,
+        0xF0,
+        2,
+        0xE6,
+        0x80,
+        0x20,
+        16, // B = blank if still waiting
+        0xF0,
+        1,
+        0xFE,
+        0xA1,
+        0x28,
+        8, // peer released A
+        0xFE,
+        0xA0,
+        0x20,
+        6, // reject invalid data, including $FF
+        0x06,
+        0x1B,
+        0x18,
+        2, // pressed: inverted
+        0x06,
+        0xE4, // released: normal
+        0x78,
+        0xE0,
+        0x47,
+        0xC3, // BGP = B; JP poll
+    ]);
+    rom.extend(poll.to_le_bytes());
+    finish(rom, &image, &[])
+}
+
 pub fn rumble() -> Vec<u8> {
     let mut rom = start("GG RUMBLE", 0x1C, 0);
     let letter = [0x18, 0x3C, 0x66, 0x66, 0x7E, 0x66, 0x66, 0x66];

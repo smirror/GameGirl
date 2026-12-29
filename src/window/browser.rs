@@ -11,10 +11,10 @@ use std::path::{Path, PathBuf};
 const ROWS: usize = 9;
 const TOP: i32 = 98;
 const STEP: i32 = 42;
-const INK: Color = Color::RGB(13, 26, 38);
-const MINT: Color = Color::RGB(147, 248, 193);
-const DIM: Color = Color::RGB(141, 171, 192);
-const TEXT: Color = Color::RGB(227, 240, 249);
+pub(super) const INK: Color = Color::RGB(13, 26, 38);
+pub(super) const MINT: Color = Color::RGB(147, 248, 193);
+pub(super) const DIM: Color = Color::RGB(141, 171, 192);
+pub(super) const TEXT: Color = Color::RGB(227, 240, 249);
 
 pub(super) struct Browser {
     dir: PathBuf,
@@ -110,7 +110,11 @@ impl Browser {
         None
     }
 
-    pub(super) fn draw<T: RenderTarget>(&self, canvas: &mut Canvas<T>) -> Result<(), String> {
+    pub(super) fn draw<T: RenderTarget>(
+        &self,
+        canvas: &mut Canvas<T>,
+        shortcuts: &str,
+    ) -> Result<(), String> {
         canvas.set_draw_color(INK);
         canvas.clear();
         text(canvas, 32, 23, 4, MINT, "GAMEGIRL")?;
@@ -165,14 +169,7 @@ impl Browser {
                 "UP/DOWN SELECT   ENTER OPEN   LEFT PARENT",
             )?;
         }
-        text(
-            canvas,
-            32,
-            531,
-            2,
-            TEXT,
-            "ESC BACK   F1 LIBRARY   F5 SAVE   F8 LOAD",
-        )
+        text(canvas, 32, 531, 2, TEXT, shortcuts)
     }
 }
 
@@ -258,7 +255,7 @@ fn glyph(c: char) -> [u8; 5] {
     }
 }
 
-fn text<T: RenderTarget>(
+pub(super) fn text<T: RenderTarget>(
     canvas: &mut Canvas<T>,
     x: i32,
     y: i32,

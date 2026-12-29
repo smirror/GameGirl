@@ -17,8 +17,8 @@ fn main() -> ExitCode {
 
     let args: Vec<_> = args.collect();
     let (file_path, limit) = match args.as_slice() {
-        [flag, rest @ ..] if matches!(flag.as_str(), "--window" | "--gui") => {
-            return match run_window(flag == "--gui", rest) {
+        [flag, rest @ ..] if matches!(flag.as_str(), "--window" | "--gui" | "--link") => {
+            return match run_window(flag, rest) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     eprintln!("{error}");
@@ -45,6 +45,8 @@ fn main() -> ExitCode {
             eprintln!(
                 "       {program} --gui [--audio] [--controls FILE] [directory] (feature: window)"
             );
+            eprintln!("       {program} --link [--audio] [--controls FILE] [--controls2 FILE] [directory]");
+            eprintln!("       {program} --link [options] [--resume] [--save-state] <p1.gb> <p2.gb> [max-frames]");
             return ExitCode::FAILURE;
         }
     };
@@ -70,7 +72,8 @@ fn positive_limit(arg: Option<&String>, unit: &str) -> Result<Option<u64>, Strin
     .transpose()
 }
 
-fn run_window(gui: bool, args: &[String]) -> Result<(), String> {
+fn run_window(mode: &str, args: &[String]) -> Result<(), String> {
+    let gui = mode == "--gui";
     let mut options = Desktop::default();
     let mut rest = args;
     while let [flag, tail @ ..] = rest {
@@ -87,7 +90,7 @@ fn run_window(gui: bool, args: &[String]) -> Result<(), String> {
                 options.save = true;
                 tail
             }
-            "--controls" | "--camera" | "--printer" => {
+            "--controls" | "--controls2" | "--camera" | "--printer" => {
                 let [value, remaining @ ..] = tail else {
                     return Err(format!("{flag} requires a value"));
                 };
@@ -96,13 +99,15 @@ fn run_window(gui: bool, args: &[String]) -> Result<(), String> {
                 }
                 match flag.as_str() {
                     "--controls" => options.controls = Some(Path::new(value)),
+                    "--controls2" if mode == "--link" => options.controls2 = Some(Path::new(value)),
+                    "--controls2" => return Err("--controls2 requires --link".into()),
                     "--camera" | "--printer"
                         if options.camera.is_some() || options.printer.is_some() =>
                     {
                         return Err("Select only one device per run".into())
                     }
-                    "--camera" if !gui => options.camera = Some(value),
-                    "--printer" if !gui => options.printer = Some(value),
+                    "--camera" if mode == "--window" => options.camera = Some(value),
+                    "--printer" if mode == "--window" => options.printer = Some(value),
                     _ => return Err(format!("{flag} needs a single --window ROM")),
                 }
                 remaining
@@ -114,25 +119,34 @@ fn run_window(gui: bool, args: &[String]) -> Result<(), String> {
     if options.resume {
         options.check_restore()?;
     }
-    let path = match (gui, rest) {
-        (true, []) => Path::new("."),
-        (true, [dir]) => Path::new(dir),
-        (false, [file, limit @ ..]) if limit.len() <= 1 => {
+    let launch = match (mode, rest) {
+        ("--gui", []) => Launch::Library(Path::new(".")),
+        ("--gui", [dir]) => Launch::Library(Path::new(dir)),
+        ("--window", [file, limit @ ..]) if limit.len() <= 1 => {
             options.limit = positive_limit(limit.first(), "Frame")?;
-            if !is_supported_rom_path(file) {
-                return Err("File must be a .gb or .gbc file".into());
-            }
-            Path::new(file)
+            Launch::Single(rom_path(file)?)
         }
+        ("--link", [left, right, limit @ ..]) if limit.len() <= 1 => {
+            options.limit = positive_limit(limit.first(), "Frame")?;
+            Launch::Pair(rom_path(left)?, rom_path(right)?)
+        }
+        ("--link", [] | [_]) if !options.resume && !options.save => {
+            let dir = rest.first().map_or(Path::new("."), Path::new);
+            if !dir.is_dir() {
+                return Err("--link needs a directory or two ROM files".into());
+            }
+            Launch::LinkLibrary(dir)
+        }
+        ("--link", _) => return Err("Usage: --link [directory] or --link [--resume] [--save-state] <p1.gb> <p2.gb> [max-frames]".into()),
         _ => return Err("Usage: --gui [directory] or --window <rom.gb> [max-frames]".into()),
     };
     #[cfg(feature = "window")]
     {
-        window::run(path, gui, options)
+        window::run(launch, options)
     }
     #[cfg(not(feature = "window"))]
     {
-        let _ = (options, path);
+        let _ = (options, launch);
         Err(
             "Window support is disabled. Run: cargo run --release --features window -- --gui"
                 .into(),
@@ -140,10 +154,28 @@ fn run_window(gui: bool, args: &[String]) -> Result<(), String> {
     }
 }
 
+fn rom_path(path: &str) -> Result<&Path, String> {
+    if is_supported_rom_path(path) {
+        Ok(Path::new(path))
+    } else {
+        Err("File must be a .gb or .gbc file".into())
+    }
+}
+
+#[derive(Clone, Copy)]
+#[cfg_attr(not(feature = "window"), allow(dead_code))]
+enum Launch<'a> {
+    Library(&'a Path),
+    Single(&'a Path),
+    LinkLibrary(&'a Path),
+    Pair(&'a Path, &'a Path),
+}
+
 #[derive(Default)]
 struct Desktop<'a> {
     audio: bool,
     controls: Option<&'a Path>,
+    controls2: Option<&'a Path>,
     camera: Option<&'a str>,
     printer: Option<&'a str>,
     resume: bool,

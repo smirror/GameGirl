@@ -96,6 +96,18 @@ impl GameBoy {
         self.step_with_serial(Default::default(), None)
     }
 
+    /// Forget pre-connection clock edges when plugging in a cable.
+    /// This does not cancel a transfer or change the serial registers.
+    pub fn clear_link_timing(&mut self) {
+        self.set_link_latch(None);
+    }
+
+    pub(crate) fn set_link_latch(&mut self, at: Option<u128>) {
+        self.bus.serial.latched_at = at;
+        // The next step derives this prediction from the current peer.
+        self.bus.serial.external_edge = None;
+    }
+
     pub(crate) fn step_with_serial(
         &mut self,
         input: crate::serial::Pins,

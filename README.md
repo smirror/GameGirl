@@ -18,10 +18,20 @@ cargo run --release --features window -- --gui ./roms
 
 十字キーは矢印、A / B は Z / X、Select / Start は Backspace / Enter です。F1 で一覧に戻り、Esc で一覧をキャンセルするかゲームを終了します。[操作とゲームパッド設定](docs/ja/PLAY.md)
 
+## 2 台で通信する
+
+`--gui` の最初の一覧で **F2** を押すか、次のコマンドで起動します。P1（左）、P2（右）の順に ROM を選ぶと、仮想通信ケーブルを接続した状態で始まります。
+
+```sh
+cargo run --release --features window -- --link ./roms
+```
+
+プレイ中の F2 は接続・切断、F5 / F8 は 2 台まとめて保存・復元です。1 人用のセーブとは別です。[2 人分の操作と、相手の画面を反転させる通信デモ](docs/ja/PLAY.md#ローカル通信)
+
 ## 音声とセーブ
 
-- 音を出すには `--gui` または `--window` の後に `--audio` を付けます。Hello World と入力診断 ROM は無音です。
-- **F5 で中断状態を保存、F8 で復元**します。保存先は ROM ごとに 1 スロット（`.ggstate`）です。
+- 音を出すには `--gui`、`--window`、`--link` の後に `--audio` を付けます。Hello World と入力診断 ROM は無音です。
+- **F5 で中断状態を保存、F8 で復元**します。1 人用は ROM ごとに 1 スロット（`.ggstate`）、通信時は 2 台で 1 スロット（`.gglink`）です。
 - バッテリー付き ROM のセーブ（`.ggsav`）は別ファイルです。古いステートを復元して終了するとゲーム内のセーブも巻き戻ります。[保存先と注意点](docs/ja/CONFIGURATION.md#保存ファイル)
 
 ## 画面なしで試す

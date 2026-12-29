@@ -1,10 +1,13 @@
 mod browser;
 mod devices;
 mod input;
+mod linked;
 mod session;
 
+use crate::{Desktop, Launch};
 use browser::Browser;
-use input::Input;
+use input::{Input, LinkedInput};
+use linked::LinkedPlayer;
 use session::Session;
 use std::path::Path;
 use std::thread;
@@ -44,6 +47,7 @@ fn draw<T: RenderTarget>(
     canvas: &mut Canvas<T>,
     texture: &mut Texture<'_>,
     gb: &GameBoy,
+    x: i32,
 ) -> Result<(), String> {
     texture.with_lock(None, |pixels, pitch| {
         for (y, row) in pixels
@@ -66,7 +70,7 @@ fn draw<T: RenderTarget>(
             }
         }
     })?;
-    canvas.copy(texture, None, sdl2::rect::Rect::new(0, 0, WIDTH, HEIGHT))
+    canvas.copy(texture, None, sdl2::rect::Rect::new(x, 0, WIDTH, HEIGHT))
 }
 
 fn switch(active: &mut Option<Session>, path: &Path) -> Result<(), String> {
@@ -244,7 +248,12 @@ impl Player {
     ) -> Result<(), String> {
         if let Some(menu) = &self.browser {
             self.title = menu.title();
-            return menu.draw(canvas);
+            let shortcuts = if self.active.is_none() {
+                "F2 LOCAL LINK   ENTER SINGLE PLAYER   ESC QUIT"
+            } else {
+                "ESC BACK   F1 LIBRARY   F5 SAVE   F8 LOAD"
+            };
+            return menu.draw(canvas, shortcuts);
         }
         let Some(game) = &mut self.active else {
             return Ok(());
@@ -264,7 +273,7 @@ impl Player {
         if let Some(output) = &mut self.output {
             output.submit(gb)?;
         }
-        draw(canvas, texture, gb)?;
+        draw(canvas, texture, gb, 0)?;
         if gui {
             browser::toolbar(canvas)?;
         }
@@ -288,13 +297,103 @@ impl Player {
     }
 }
 
-pub fn run(path: &Path, gui: bool, options: crate::Desktop<'_>) -> Result<(), String> {
+enum View {
+    Solo(Box<Player>),
+    Link(Box<LinkedPlayer>),
+}
+
+impl View {
+    fn open(launch: Launch<'_>, options: &Desktop<'_>, sdl: &sdl2::Sdl) -> Result<Self, String> {
+        let (path, peer) = match launch {
+            Launch::Single(path) | Launch::Library(path) => {
+                let gui = matches!(launch, Launch::Library(_));
+                return Ok(Self::Solo(Box::new(Player::open(path, gui, options, sdl)?)));
+            }
+            Launch::LinkLibrary(dir) => (dir, None),
+            Launch::Pair(a, b) => (a, Some(b)),
+        };
+        let input = LinkedInput::new(sdl, options.controls, options.controls2)?;
+        let output = options
+            .audio
+            .then(|| crate::audio::Output::open(sdl))
+            .transpose()?;
+        let player = match peer {
+            None => LinkedPlayer::library(Browser::open(path)?, input, output),
+            Some(b) => LinkedPlayer::open(path, b, input, output, options.resume)?,
+        };
+        Ok(Self::Link(Box::new(player)))
+    }
+
+    fn begin_period(&mut self) {
+        match self {
+            Self::Solo(player) => {
+                if let Some(game) = &mut player.active {
+                    player.input.begin_period(&mut game.gb);
+                }
+            }
+            Self::Link(player) => player.begin_period(),
+        }
+    }
+
+    fn event(
+        &mut self,
+        event: Event,
+        gui: bool,
+        options: &Desktop<'_>,
+        sdl: &sdl2::Sdl,
+        window: &mut sdl2::video::Window,
+    ) -> Result<bool, String> {
+        let player = match self {
+            Self::Link(player) => return Ok(player.event(event)),
+            Self::Solo(player) => player,
+        };
+        // Only the startup library can change modes. Never discard an active ROM.
+        if player.active.is_some() || shortcut(&event) != Some(Keycode::F2) {
+            return Ok(player.event(event, gui, options));
+        }
+        let Some(mut menu) = player.browser.take() else {
+            return Ok(false);
+        };
+        match LinkedInput::new(sdl, options.controls, options.controls2) {
+            Ok(input) => {
+                use sdl2::video::WindowPos::Centered;
+                window
+                    .set_size(WIDTH * 2, HEIGHT + 48)
+                    .map_err(|e| e.to_string())?;
+                window.set_position(Centered, Centered);
+                *self = Self::Link(Box::new(LinkedPlayer::library(
+                    menu,
+                    input,
+                    player.output.take(),
+                )));
+            }
+            Err(e) => {
+                menu.error = Some(e);
+                player.browser = Some(menu);
+            }
+        }
+        Ok(false)
+    }
+}
+
+pub fn run(launch: Launch<'_>, options: Desktop<'_>) -> Result<(), String> {
     let mut printer = options.printer.map(devices::PrintJob::new).transpose()?;
     let sdl = sdl2::init()?;
-    let mut player = Player::open(path, gui, &options, &sdl)?;
+    let mut view = View::open(launch, &options, &sdl)?;
+    let gui = matches!(launch, Launch::Library(_));
+    let width = if matches!(view, View::Link(_)) {
+        WIDTH * 2
+    } else {
+        WIDTH
+    };
+    let height = if matches!(launch, Launch::Single(_)) {
+        HEIGHT
+    } else {
+        HEIGHT + 48
+    };
     let video = sdl.video()?;
     let window = video
-        .window("GameGirl", WIDTH, HEIGHT + if gui { 48 } else { 0 })
+        .window("GameGirl", width, height)
         .position_centered()
         .build()
         .map_err(|e| e.to_string())?;
@@ -306,21 +405,25 @@ pub fn run(path: &Path, gui: bool, options: crate::Desktop<'_>) -> Result<(), St
     let mut deadline = Instant::now();
     let mut shown = String::new();
     'app: for _ in 0..options.limit.unwrap_or(u64::MAX) {
-        if let Some(game) = &mut player.active {
-            player.input.begin_period(&mut game.gb);
-        }
+        view.begin_period();
         for event in events.poll_iter() {
-            if player.event(event, gui, &options) {
+            if view.event(event, gui, &options, &sdl, canvas.window_mut())? {
                 break 'app;
             }
         }
-        player.render(&mut canvas, &mut texture, gui, &mut printer)?;
-        if player.title != shown {
+        let title = match &mut view {
+            View::Solo(player) => {
+                player.render(&mut canvas, &mut texture, gui, &mut printer)?;
+                player.title.as_str()
+            }
+            View::Link(player) => player.render(&mut canvas, &mut texture)?,
+        };
+        if title != shown {
             canvas
                 .window_mut()
-                .set_title(&player.title)
+                .set_title(title)
                 .map_err(|e| e.to_string())?;
-            shown.clone_from(&player.title);
+            title.clone_into(&mut shown);
         }
         canvas.present();
         deadline += period;
@@ -330,7 +433,10 @@ pub fn run(path: &Path, gui: bool, options: crate::Desktop<'_>) -> Result<(), St
         }
         thread::sleep(deadline.saturating_duration_since(now));
     }
-    player.finish(options.save)
+    match view {
+        View::Solo(player) => player.finish(options.save),
+        View::Link(player) => player.finish(options.save),
+    }
 }
 
 #[cfg(test)]
@@ -349,7 +455,7 @@ mod tests {
         let mut canvas = surface.into_canvas().unwrap();
         let creator = canvas.texture_creator();
         let mut texture = screen_texture(&creator).unwrap();
-        draw(&mut canvas, &mut texture, &gb).unwrap();
+        draw(&mut canvas, &mut texture, &gb, 0).unwrap();
         let actual = canvas.read_pixels(None, PixelFormatEnum::RGB24).unwrap();
         let expected = include_bytes!("../tests/fixtures/hello-world.pgm")
             .strip_prefix(b"P5\n160 144\n255\n")

@@ -5,6 +5,9 @@
 //! cell), optional live RTC + divider + Unix seconds, then a checksum. Integers
 //! are little-endian; lengths come from the ROM, never the save.
 
+mod linked;
+pub use linked::{linked_snapshot_path, load_linked_snapshot, save_linked_snapshot};
+
 use crate::cartridge::Cartridge;
 use crate::state::MAX_STATE_BYTES;
 use crate::GameBoy;

@@ -6,7 +6,7 @@ mod programs;
 mod host;
 
 use game_girl::cartridge::Cartridge;
-use game_girl::link::Printer;
+use game_girl::link::{step_linked, Printer};
 use game_girl::{Button, GameBoy, FRAME_M_CYCLES};
 
 fn run(gb: &mut GameBoy, cycles: u64) {
@@ -14,6 +14,40 @@ fn run(gb: &mut GameBoy, cycles: u64) {
     while gb.m_cycles() < end {
         gb.step().unwrap();
     }
+}
+
+#[test]
+fn link_roms_display_only_the_peer_button_and_recover_after_reconnection() {
+    let machine = |clock| GameBoy::new(Cartridge::from_bytes(programs::link(clock)).unwrap());
+    let (mut a, mut b) = (machine(true), machine(false));
+    let play = |a: &mut GameBoy, b: &mut GameBoy, frames| {
+        let target = a.base_m_cycles() + frames * FRAME_M_CYCLES;
+        while a.base_m_cycles().min(b.base_m_cycles()) < target {
+            step_linked(a, b).unwrap();
+        }
+    };
+    play(&mut a, &mut b, 10);
+    let idle = [*a.frame(), *b.frame()];
+    assert!(idle[0] != idle[1]);
+    for (p1, p2) in [(true, false), (false, true), (true, true)] {
+        a.set_button(Button::A, p1);
+        b.set_button(Button::A, p2);
+        play(&mut a, &mut b, 3);
+        for (side, gb, peer) in [(0, &a, p2), (1, &b, p1)] {
+            assert_eq!(gb.bus().read8(0xFF01), if peer { 0xA0 } else { 0xA1 });
+            for (&actual, &normal) in gb.frame().iter().flatten().zip(idle[side].iter().flatten()) {
+                assert_eq!(actual, if peer { 3 - normal } else { normal });
+            }
+        }
+    }
+    for gb in [&mut a, &mut b] {
+        run(gb, 3 * FRAME_M_CYCLES);
+        assert!(gb.frame().iter().flatten().all(|&p| p == 0));
+        gb.clear_link_timing();
+        gb.set_button(Button::A, false);
+    }
+    play(&mut a, &mut b, 3);
+    assert!(a.frame() == &idle[0] && b.frame() == &idle[1]);
 }
 
 #[test]
