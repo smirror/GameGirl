@@ -11,6 +11,10 @@ keywords = ["gameboy", "emulator", "rust"]
 [features]
 window = ["dep:sdl2"]
 
+[[example]]
+name = "advance_intro"
+required-features = ["window"]
+
 [dependencies]
 sdl2 = { version = "0.38", optional = true, default-features = false }
 

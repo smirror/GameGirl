@@ -20,6 +20,16 @@ cargo run --release --features window -- --gui ./roms
 - 最初から省くには `--gui` または `--window` の後に `--skip-intro` を付けます。`--window` で最大フレーム数（`max-frames`）または `--resume` を指定した場合や、`--link` で起動した場合も流れません。
 - ROM の切り替え、F1 での一覧表示、F8 でのステート復元、リセットでは再生されません。
 
+### Advance 版の起動画面を試す
+
+下段に ADVANCE が現れる Affine 版は、ROM なしでプレビューできます。次のコマンドは Crystal Advance の完成音とともに約 2.3 秒間再生し、自動で終了します。無音にするには末尾の `-- --audio` を省きます。
+
+```sh
+cargo run --release --features window --example advance_intro -- --audio
+```
+
+このプレビューは GBA のエミュレーションではありません。通常の `--gui` と `--window` は引き続き DMG・CGB 共通の起動画面を使用します。
+
 ## ローカル通信
 
 `--gui` の最初の一覧で **F2** を押すか、`--link ./roms` で起動します。P1（左）、P2（右）の順に選択します。同じ ROM を 2 回選んでも、[セーブは別々](CONFIGURATION.md#保存ファイル)です。ゲーム内で通信メニューに入り、それぞれのソフトの手順に従ってください。別々に起動したアプリ同士やネットワーク越しには接続できません。
