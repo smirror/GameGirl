@@ -16,7 +16,7 @@ Current Phase: 18
 
 [Phase 18 まで完了](ROADMAP.md#phase-18-device-simulation)。[DMG 互換性](../docs/ja/TESTING.md#dmg-の互換性と周辺機器)・[実ゲームの操作と再開](../docs/ja/TESTING.md#実ゲームと再開)・[周辺機器の模擬試験](../docs/ja/TESTING.md#周辺機器の模擬試験)を参照。物理的な振動・撮影・紙への出力は未確認。
 
-Last activity: 2026-12-29 - [Advance 用の Affine 起動プレビュー](../docs/ja/PLAY.md#advance-版の起動画面を試す)を追加。DMG・CGB の通常起動とは別の実行例。GBA の ROM 実行や実機試験は対象外。
+Last activity: 2026-12-29 - [DMG の OAM 破損と CGB 音源を修正](../docs/ja/TESTING.md#oam-破損と音源の診断)。個別診断は 31 本が無介入で合格し、OAM の 7 番のみ出力バッファを回収して合格。OAM 統合版は無介入で全 8 項目合格。
 
 ### Quick Tasks Completed
 
@@ -27,3 +27,4 @@ Last activity: 2026-12-29 - [Advance 用の Affine 起動プレビュー](../doc
 | 261229-o58 | 2 画面ローカル通信、入力とセーブの分離、ペア復元、通信デモ | 2026-12-29 | `32548cf` | [通信の回帰試験](../docs/ja/TESTING.md#通信の回帰試験) |
 | 261229-okx | DMG・CGB 共通の起動演出と省略操作、音声同期とゲーム状態の検証 | 2026-12-29 | `d826819` | [起動演出の回帰試験](../src/window/intro/tests.rs) |
 | 261229-p8t | Advance の Affine 演出と Crystal 完成音の単独プレビュー、全 138 フレームの照合 | 2026-12-29 | `96ac111` | [プレビュー](../examples/advance_intro/main.rs) |
+| 261229-pd5 | DMG の OAM 破損と CGB 音源を修正、個別診断 32 本と統合版の回帰試験を整備 | 2026-12-29 | `772c147` | [診断結果](../docs/ja/TESTING.md#oam-破損と音源の診断) |

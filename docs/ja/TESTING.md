@@ -26,9 +26,36 @@ cargo test --test serial_rom
 | 入力 | `cargo test --test joypad_rom` | [診断 ROM](../../roms/joypad/joypad.asm) の全画面を押下前後で比較。各ボタンの 8×8 画素だけが反転し、解放で元に戻る。右と A は同じ入力線を共有。 |
 | バッテリー | `cargo test --test save` | 8 種の基板で別プロセスの保存・復元、時計、破損、別 ROM、競合を検査。 |
 | 通信 | `cargo test --test link` | 2 台のデータ交換と IF.3、未接続時の入力、プリンタの初期化・圧縮データ・パレット・不正パケット後の復帰。 |
-| 音源 | `cargo test --lib apu::` と `cargo test --release --test dmg_sound -- --nocapture` | [音源 ROM 全 12 本](../../tests/dmg_sound.rs)で RAM の署名 `DE B0 61`、状態 `80` → `00`、`Passed` のすべてを要求。 |
+| OAM 破損・音源 | `cargo test --lib ppu::oam::` と `cargo test --lib apu::` | 行の破損規則、電源・波形 RAM・再トリガーの機種差。[診断 ROM 32 本と対照試験](#oam-破損と音源の診断)。 |
 
 [mooneye の対象一覧](../../tests/lcd_rom.rs)は各 ROM の `.sym` にある `quit@serial_dump` で `LD B,B` を実行したときに BC・DE・HL を検査します。`0305 080D 1522` は合格、`4242 4242 4242` は失敗です。`bits/reg_f` は入力を変えた対照例でも失敗を確認します。バンク制御の全値試験では上限を 7,000,000 M-cycles に延ばします。
+
+### OAM 破損と音源の診断
+
+```sh
+cargo test --locked --release --lib gameboy::oam_bug -- --nocapture
+cargo test --locked --release --test dmg_sound --test cgb_sound -- --nocapture
+```
+
+[共通の判定](../../tests/common/blargg.rs)は 1 本につき 32,000,000 M-cycles 以内にカートリッジ RAM の署名 `DE B0 61`、実行中 `80` から正常終了 `00` への遷移、`Passed` の行をすべて要求します。`oam_bug` のヘッダーは `0x80` ですが、初代の現象を調べるため `new_dmg` を指定します。
+
+| 個別診断 | 修正前（`cb6c81f`） | 修正後（無介入） | 自動試験 |
+| --- | --- | --- | --- |
+| [DMG の OAM 破損](../../tests/common/oam_bug.rs) | 3/8（2・4・5・7・8 が失敗） | 7/8 | 8/8（7 番のみログ回収あり） |
+| [CGB 音源](../../tests/cgb_sound.rs) | 7/12（08〜12 が失敗） | 12/12 | 12/12 |
+| [DMG 音源](../../tests/dmg_sound.rs) | 12/12 | 12/12 | 12/12 |
+
+**個別版は 31 本が無介入、1 本がログ回収付きです。** 別の対照試験では、無介入の統合版 `oam_bug.gb` が `01:ok` から `08:ok` までの全項目と `Passed` を出します。
+
+[7 番](../../roms/blargg-gb-tests/oam_bug/source/7-timing_effect.s) は 10,525 バイトを出力します。[出力ルーチン](../../roms/blargg-gb-tests/oam_bug/source/common/shell.s)は `A004` から文字列を追記しますが、`BFFF` までの領域は 8,188 バイトです。無介入では 13,576,609 M-cycles 時点で終端の 0 が実行コードの先頭 `C000` を上書きし、正常終了しません。次のコマンドでこの失敗を再現できます。
+
+```sh
+GAME_GIRL_BLARGG_RAW=1 cargo test --locked --release --lib gameboy::oam_bug::timing_effect -- --exact --nocapture
+```
+
+通常の自動試験では出力が 7,936 バイトに達したときにログを退避し、テスト側だけで WRAM の出力カーソル上位バイト `D884` を戻してバッファを再利用します。ROM、CRC 計算、CPU レジスタ、判定領域は変更しません。タイムアウトを合格とは扱いません。音源試験は CPU から観察できる挙動が対象で、実機のアナログ出力は比較していません。
+
+同じ試験コードを修正前のコアに適用して、元の 10 件の失敗も再現しました。修正後は `cargo test --locked` で 223 件、`cargo test --locked --all-features` で 256 件が合格し、どちらも無視した試験はありません。`cargo fmt --all -- --check` と `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` も通過しました。
 
 ### 通信の回帰試験
 

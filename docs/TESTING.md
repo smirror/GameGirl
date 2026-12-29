@@ -26,10 +26,34 @@ The [runner](../src/rom_test.rs) reconstructs bits on the outgoing line. Only `P
 | `cargo test --test joypad_rom` | The [input ROM](../roms/joypad/joypad.asm) inverts only the expected 8×8 keycaps and restores the frame on release. Right and A share one input line. |
 | `cargo test --test cgb` | Model selection, banks, colors, priority, VRAM DMA and double-speed clocks. |
 | `cargo test --test save --test states` | Battery data on eight board types, RTC, stale writers, in-flight device state and rejection of corrupt or mismatched data. |
-| `cargo test --release --test dmg_sound -- --nocapture` | All 12 [APU ROMs](../tests/dmg_sound.rs) must show `DE B0 61`, transition from running (`80`) to success (`00`) and report `Passed` in RAM. |
 | `cargo test --all-features --test cli` | CLI errors, restarting with edited controls, snapshots, battery saves and dummy SDL audio/video. |
 
 [mooneye checks](../tests/lcd_rom.rs) inspect BC, DE and HL after `LD B,B` at the ROM's `quit@serial_dump` symbol. `0305 080D 1522` passes; `4242 4242 4242` fails. A modified input to `bits/reg_f` is a negative control. Mapper sweeps have a separate 7,000,000 M-cycle budget.
+
+### Blargg OAM corruption and sound
+
+**31 of 32 individual ROMs pass unassisted; one needs output collection.** The [RAM checks](../tests/common/blargg.rs) require signature `DE B0 61`, status `$80` → `$00` at `$A000` and a `Passed` line within 32,000,000 M-cycles per ROM.
+
+| Suite | Model | Baseline `cb6c81f` | Current unassisted | Automated tests |
+| --- | --- | --- | --- | --- |
+| `oam_bug` | `GameBoy::new_dmg` despite the dual-mode `$80` header | 3/8 (failed 2, 4, 5, 7, 8) | 7/8 (failed 7) | 8/8 (output collection for 7 only) |
+| `cgb_sound` | `GameBoy::new_cgb` | 7/12 (failed 08–12) | 12/12 | 12/12 |
+| `dmg_sound` | `GameBoy::new_dmg` | 12/12 | 12/12 | 12/12 |
+
+```sh
+cargo test --locked --release --lib gameboy::oam_bug -- --nocapture
+cargo test --locked --release --test dmg_sound --test cgb_sound -- --nocapture
+```
+
+The OAM suite includes an independent control: unmodified `oam_bug.gb` reports `01:ok` through `08:ok` and `Passed` without intervention. The [individual timing test](../roms/blargg-gb-tests/oam_bug/source/7-timing_effect.s) produces 10,525 log bytes starting at `$A004`. Only 8,188 bytes fit before `$C000`. At 13,576,609 M-cycles, the [output routine](../roms/blargg-gb-tests/oam_bug/source/common/shell.s) writes the string terminator over the start of the code in WRAM.
+
+The [test-only collector](../tests/common/oam_bug.rs) consumes 7,936 bytes and resets only the output pointer's high byte at `$D884`. Only test 7 needs this. All eight singles then report success under the same cap, without changing the ROM, CRC, CPU registers or result status. To reproduce the **expected failure** without collection:
+
+```sh
+GAME_GIRL_BLARGG_RAW=1 cargo test --locked --release --lib gameboy::oam_bug::timing_effect -- --exact --nocapture
+```
+
+The same harness on the baseline reproduces the original ten failures. With the fixes, `cargo test --locked` passed 223 tests and `cargo test --locked --all-features` passed 256, none ignored. `cargo fmt --all -- --check` and `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` also passed. These are emulator ROM results, not physical hardware measurements or proof of complete PPU or analog audio accuracy.
 
 ## Frame and window checks
 

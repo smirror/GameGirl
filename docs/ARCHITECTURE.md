@@ -36,6 +36,8 @@ A [paired snapshot](../src/save/linked.rs) stores both machines in ROM order, th
 
 The [PPU](../src/ppu.rs) advances four dots per base M-cycle. A normal visible line has 456 dots: 80 for OAM scan, at least 172 for transfer and the remainder for HBlank. Transfer adds SCX's low three bits, six dots for Window startup and six per fetched sprite plus up to five for the first in a tile. CPU access to OAM is blocked in modes 2 and 3; VRAM is blocked in mode 3.
 
+On DMG, blocked accesses can still [corrupt OAM](../src/ppu/oam.rs). During mode 2, CPU reads, writes and 16-bit increment/decrement cycles driving `$FE00–$FEFF` can affect the eight-byte row being scanned, not the addressed row. The bus distinguishes reads combined with an increment/decrement from ordinary reads and writes. CGB and untimed inspection do not trigger this bug. Sprite selection still uses an end-of-scan snapshot: corruption that changes an earlier row can affect the current line even after that row would have been scanned on hardware.
+
 VBlank starts at line 144 of 154 and sets `Step::frame_ready` independently of interrupt handling. Enabled STAT sources share a rising-edge detector. DMG also pulses the OAM source at VBlank entry. Disabling the LCD resets scanning but retains memory. Restart skips the first OAM scan, shortens the first line by four dots and keeps the first frame white.
 
 [OAM DMA](../src/dma.rs) takes one setup cycle and copies 160 bytes, one per CPU M-cycle. Restart keeps the previous transfer running through setup. CPU reads on the occupied source bus see the transferred byte. VRAM uses a separate bus from cartridge and WRAM. CGB has two VRAM banks and eight WRAM banks. GDMA transfers consecutive blocks; HDMA uses HBlank. Each 16-byte block takes eight base cycles at either CPU speed.
@@ -64,5 +66,7 @@ The [serial port](../src/serial.rs) shifts one bit every 128 CPU M-cycles on the
 ## Sound and accuracy limits
 
 The [APU](../src/apu.rs) clocks the frame sequencer on falling edges of divider bit 12 (13 at double speed). It mixes two pulses, wave RAM and noise into 48 kHz stereo PCM. `drain_audio()` transfers samples to the host; only [SDL playback](../src/audio.rs) opens the device.
+
+CGB ignores length writes while the APU is off and clears length counters on power-up. DMG accepts those writes. During playback, [wave RAM](../src/apu/wave.rs) accesses target the current byte. CGB allows access between fetches; DMG permits it only during a two-T-cycle fetch window. Only DMG can corrupt the start of wave RAM on a retrigger just before a fetch.
 
 Mid-line writes, special WX positions, DMA conflicts with pixel fetch, simultaneous link writes and analog audio filtering are not modeled exactly. See the [design study](dmg_core_design.md) and [test scope](TESTING.md).
