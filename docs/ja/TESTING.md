@@ -45,9 +45,13 @@ cargo test --locked --release --test dmg_sound --test cgb_sound -- --nocapture
 | [CGB 音源](../../tests/cgb_sound.rs) | 7/12（08〜12 が失敗） | 12/12 | 12/12 |
 | [DMG 音源](../../tests/dmg_sound.rs) | 12/12 | 12/12 | 12/12 |
 
-**個別版は 31 本が無介入、1 本がログ回収付きです。** 別の対照試験では、無介入の統合版 `oam_bug.gb` が `01:ok` から `08:ok` までの全項目と `Passed` を出します。
+**個別版で無介入のまま合格するのは 31/32 本です。** 7 番のログ回収付き試験は補足であり、無介入での合格には数えません。
 
-[7 番](../../roms/blargg-gb-tests/oam_bug/source/7-timing_effect.s) は 10,525 バイトを出力します。[出力ルーチン](../../roms/blargg-gb-tests/oam_bug/source/common/shell.s)は `A004` から文字列を追記しますが、`BFFF` までの領域は 8,188 バイトです。無介入では 13,576,609 M-cycles 時点で終端の 0 が実行コードの先頭 `C000` を上書きし、正常終了しません。次のコマンドでこの失敗を再現できます。
+[7 番](../../roms/blargg-gb-tests/oam_bug/source/7-timing_effect.s) は 10,525 バイトを出力します。[出力ルーチン](../../roms/blargg-gb-tests/oam_bug/source/common/shell.s)は `A004` から文字列を追記しますが、`BFFF` までの領域は 8,188 バイトです。無介入では 13,576,609 M-cycles 時点で終端の 0 が実行コードの先頭 `C000` を上書きします。13,699,990 M-cycles で初めて上書き後の命令（`C052` で `F5` の代わりに `2D`）を実行し、CRC 照合まで到達しません。
+
+対照試験として、統合版 `oam_bug.gb` と個別版の実行をメモリに書き込まずに追跡しました。両方とも反復処理を含む `C000`〜`C171` のコードは同一で、上書きまでにその処理が出力しようとした 8,171 バイトも一致します。詳細ログを保存しない統合版は 116 回の反復を終え、計算した CRC が ROM 内の `7D792E7C` と一致し、`01:ok` から `08:ok` までの全項目と `Passed` を出します。
+
+次のコマンドで個別版の失敗を再現できます。
 
 ```sh
 GAME_GIRL_BLARGG_RAW=1 cargo test --locked --release --lib gameboy::oam_bug::timing_effect -- --exact --nocapture
