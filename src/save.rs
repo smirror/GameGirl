@@ -1,12 +1,16 @@
-//! Explicit, versioned battery files. No file I/O during emulation or on Drop.
+//! Host persistence for versioned battery files and machine snapshots.
+//! No file I/O during emulation or on Drop.
 //!
-//! V1: magic/version, ROM fingerprint, mapper RAM (one byte per MBC2 cell),
-//! optional live RTC + divider + Unix seconds, then a checksum of all preceding
-//! bytes. Integers are little-endian; lengths come from the ROM, never the save.
+//! Battery V1: magic/version, ROM fingerprint, mapper RAM (one byte per MBC2
+//! cell), optional live RTC + divider + Unix seconds, then a checksum. Integers
+//! are little-endian; lengths come from the ROM, never the save.
 
 use crate::cartridge::Cartridge;
+use crate::state::MAX_STATE_BYTES;
+use crate::GameBoy;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 const MAGIC: &[u8; 8] = b"GGSAVE\0\x01";
@@ -38,7 +42,7 @@ impl BatterySave {
         let path = path.as_ref();
         let rom_id = checksum(cart.rom_bytes());
         let length = HEADER + cart.battery_len() + TRAILER;
-        let previous = read_existing(path, length)?;
+        let previous = read_existing(path, length..=length)?;
         if let Some(bytes) = &previous {
             let (body, check) = bytes.split_at(length - TRAILER);
             if !body.starts_with(MAGIC)
@@ -74,60 +78,91 @@ impl BatterySave {
         cart.append_battery(&mut bytes, unix_seconds);
         bytes.extend_from_slice(&checksum(&bytes));
 
-        // Exclusive sibling creation also serializes cooperating writers. Never
-        // truncate or delete an existing temporary file (e.g. after a crash).
-        let mut name = self.path.as_os_str().to_owned();
-        name.push(".tmp");
-        let tmp = PathBuf::from(name);
-        let mut file = File::create_new(&tmp)?;
-        let result = (|| {
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-            drop(file);
-            if read_existing(&self.path, bytes.len())? != self.previous {
+        commit(&self.path, &bytes, bytes.len()..=bytes.len(), |existing| {
+            if existing != self.previous.as_deref() {
                 return Err(io::Error::new(
                     ErrorKind::AlreadyExists,
                     "battery save changed since load",
                 ));
             }
-            if self.previous.is_some() {
-                fs::rename(&tmp, &self.path)
-            } else {
-                // Unlike rename, this cannot replace a file created since load.
-                fs::hard_link(&tmp, &self.path)
-            }
-        })();
-        if result.is_err() || self.previous.is_none() {
-            let _ = fs::remove_file(tmp);
-        }
-        result?;
+            Ok(())
+        })?;
         self.previous = Some(bytes);
         Ok(())
     }
 }
 
-fn read_existing(path: &Path, length: usize) -> io::Result<Option<Vec<u8>>> {
+/// Restore a snapshot only after successfully decoding the entire file.
+pub fn load_snapshot(path: impl AsRef<Path>, gb: &mut GameBoy) -> io::Result<()> {
+    let bytes = read_existing(path.as_ref(), 0..=MAX_STATE_BYTES)?
+        .ok_or_else(|| io::Error::new(ErrorKind::NotFound, "snapshot not found"))?;
+    gb.load_state(&bytes)
+}
+
+/// Create a slot or replace a valid snapshot belonging to this ROM.
+pub fn save_snapshot(path: impl AsRef<Path>, gb: &GameBoy) -> io::Result<()> {
+    let bytes = gb.save_state()?;
+    commit(path.as_ref(), &bytes, 0..=MAX_STATE_BYTES, |existing| {
+        if let Some(old) = existing {
+            gb.decode_state(old)?;
+        }
+        Ok(())
+    })
+}
+
+fn read_existing(path: &Path, sizes: RangeInclusive<usize>) -> io::Result<Option<Vec<u8>>> {
     let metadata = match fs::symlink_metadata(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         other => other?,
     };
-    if !metadata.is_file() || metadata.len() != length as u64 {
+    let max = *sizes.end() as u64;
+    if !metadata.is_file() || metadata.len() > max || !sizes.contains(&(metadata.len() as usize)) {
         return Err(io::Error::new(
             ErrorKind::InvalidData,
-            "not a regular battery save of the expected length",
+            "invalid save file or size",
         ));
     }
-    let mut bytes = Vec::with_capacity(length);
-    File::open(path)?
-        .take(length as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() != length {
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    File::open(path)?.take(max + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != metadata.len() {
         return Err(io::Error::new(
             ErrorKind::InvalidData,
-            "battery save changed while reading",
+            "save changed while reading",
         ));
     }
     Ok(Some(bytes))
+}
+
+// Exclusive sibling creation serializes cooperating writers. Check the existing
+// file while holding that slot, never deleting a pre-existing recovery file.
+fn commit(
+    path: &Path,
+    bytes: &[u8],
+    sizes: RangeInclusive<usize>,
+    validate: impl FnOnce(Option<&[u8]>) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".tmp");
+    let temp = PathBuf::from(name);
+    let mut file = File::create_new(&temp)?;
+    let result = (|| {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        let existing = read_existing(path, sizes)?;
+        validate(existing.as_deref())?;
+        if existing.is_some() {
+            fs::rename(&temp, path)
+        } else {
+            // Unlike rename, this cannot clobber a concurrently created file.
+            fs::hard_link(&temp, path)?;
+            fs::remove_file(&temp)
+        }
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
 }
 
 // Stable FNV-1a for accidental corruption and wrong-game detection, not authentication.

@@ -40,6 +40,11 @@ impl GameBoy {
     /// Restore the saved hardware model and devices, or leave this machine
     /// untouched. The checksum detects mistakes; it is not authentication.
     pub fn load_state(&mut self, bytes: &[u8]) -> io::Result<()> {
+        *self = self.decode_state(bytes)?;
+        Ok(())
+    }
+
+    pub(crate) fn decode_state(&self, bytes: &[u8]) -> io::Result<Self> {
         require(bytes.len() <= MAX_STATE_BYTES, "save state too large")?;
         let (body, check) = bytes
             .split_last_chunk::<8>()
@@ -66,8 +71,7 @@ impl GameBoy {
             "save state clock out of range",
         )?;
         require(input.is_empty(), "trailing save state bytes")?;
-        *self = candidate;
-        Ok(())
+        Ok(candidate)
     }
 }
 

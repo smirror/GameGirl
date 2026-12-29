@@ -207,6 +207,34 @@ fn rom_only_bytes() -> Vec<u8> {
 }
 
 #[test]
+fn byte_and_cartridge_loaders_agree_on_board_support() {
+    use game_girl::cartridge::{load_cartridge_file, load_rom_file, CartridgeError};
+
+    let path = temp_path("board.gb");
+    let mut bytes = rom_only_bytes();
+    for code in [0, 3, 6, 0x10, 0x1E, 0xFC, 0xFF] {
+        bytes[0x147] = code;
+        fs::write(&path, &bytes).unwrap();
+        let raw = load_rom_file(&path);
+        let cart = load_cartridge_file(&path);
+        if code == 0xFF {
+            assert!(matches!(
+                raw,
+                Err(CartridgeError::UnsupportedCartridgeType(0xFF))
+            ));
+            assert!(matches!(
+                cart,
+                Err(CartridgeError::UnsupportedCartridgeType(0xFF))
+            ));
+        } else {
+            assert!(raw.unwrap() == bytes);
+            assert_eq!(cart.unwrap().header.cartridge_type_code, code);
+        }
+    }
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn loads_valid_gb_rom() {
     let path = temp_path("valid.gb");
     fs::write(&path, rom_only_bytes()).expect("test ROM should be writable");

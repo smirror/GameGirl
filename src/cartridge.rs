@@ -151,6 +151,14 @@ pub struct CartridgeHeader {
 }
 
 impl CartridgeHeader {
+    /// Check support separately so inspection can still display unknown boards.
+    pub fn check_supported(&self) -> Result<(), CartridgeError> {
+        match self.cartridge_type {
+            CartridgeType::Unsupported(code) => Err(CartridgeError::UnsupportedCartridgeType(code)),
+            _ => Ok(()),
+        }
+    }
+
     pub fn parse(bytes: &[u8]) -> Result<Self, CartridgeError> {
         validate_rom_bytes(bytes)?;
 
@@ -290,25 +298,22 @@ fn slice_to_array<const N: usize>(bytes: &[u8], range: Range<usize>) -> [u8; N] 
         .expect("header range length mismatch")
 }
 
-pub fn load_rom_file(path: impl AsRef<Path>) -> Result<Vec<u8>, CartridgeError> {
-    let path = path.as_ref();
-    let bytes = std::fs::read(path).map_err(|source| CartridgeError::Io {
+fn read_file(path: &Path) -> Result<Vec<u8>, CartridgeError> {
+    std::fs::read(path).map_err(|source| CartridgeError::Io {
         path: path.to_path_buf(),
         source,
-    })?;
+    })
+}
 
-    Cartridge::from_bytes(bytes.clone())?;
+/// Return validated ROM bytes without allocating mapper RAM or copying the ROM.
+pub fn load_rom_file(path: impl AsRef<Path>) -> Result<Vec<u8>, CartridgeError> {
+    let bytes = read_file(path.as_ref())?;
+    CartridgeHeader::parse(&bytes)?.check_supported()?;
     Ok(bytes)
 }
 
 pub fn load_cartridge_file(path: impl AsRef<Path>) -> Result<Cartridge, CartridgeError> {
-    let path = path.as_ref();
-    let bytes = std::fs::read(path).map_err(|source| CartridgeError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-
-    Cartridge::from_bytes(bytes)
+    Cartridge::from_bytes(read_file(path.as_ref())?)
 }
 
 #[cfg(test)]

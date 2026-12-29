@@ -8,7 +8,7 @@ use std::env;
 use std::path::Path;
 use std::process::ExitCode;
 
-use game_girl::cartridge::{load_cartridge_file, Cartridge, CartridgeHeader};
+use game_girl::cartridge::{load_cartridge_file, CartridgeHeader};
 use game_girl::GameBoy;
 
 fn main() -> ExitCode {
@@ -174,18 +174,11 @@ fn inspect(file_path: &str) -> ExitCode {
         }
     };
 
-    let header = match CartridgeHeader::parse(&bytes) {
-        Ok(header) => header,
-        Err(error) => {
-            eprintln!("{error}");
-            return ExitCode::FAILURE;
-        }
-    };
-
-    print_header(&header);
-
-    match Cartridge::from_bytes(bytes) {
-        Ok(_) => ExitCode::SUCCESS,
+    match CartridgeHeader::parse(&bytes).and_then(|header| {
+        print_header(&header);
+        header.check_supported()
+    }) {
+        Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
             ExitCode::FAILURE

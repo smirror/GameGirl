@@ -1,5 +1,6 @@
 use game_girl::cartridge::Cartridge;
-use game_girl::save::BatterySave;
+use game_girl::save::{load_snapshot, save_snapshot, BatterySave};
+use game_girl::GameBoy;
 use std::env;
 use std::fs;
 use std::io::ErrorKind;
@@ -198,6 +199,38 @@ fn rejects_wrong_rom_raw_truncated_oversize_and_corrupt_without_mutation() {
         assert_eq!(fs::read(&path).unwrap(), bad);
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
     }
+}
+
+#[test]
+fn snapshot_replacement_checks_the_slot_and_preserves_recovery_files() {
+    let dir = TempDir::new();
+    let slot = dir.0.join("test.gb.ggstate");
+    let tmp = dir.0.join("test.gb.ggstate.tmp");
+    let mut gb = GameBoy::new(cartridge(0x03));
+    assert_eq!(
+        load_snapshot(&slot, &mut gb).unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+    save_snapshot(&slot, &gb).unwrap();
+    let original = fs::read(&slot).unwrap();
+    gb.step().unwrap();
+    fs::write(&tmp, b"recover me").unwrap();
+    assert_eq!(
+        save_snapshot(&slot, &gb).unwrap_err().kind(),
+        ErrorKind::AlreadyExists
+    );
+    assert_eq!(fs::read(&tmp).unwrap(), b"recover me");
+    assert!(fs::read(&slot).unwrap() == original);
+    fs::remove_file(&tmp).unwrap();
+    save_snapshot(&slot, &gb).unwrap();
+    let saved = gb.save_state().unwrap();
+    assert!(saved != original);
+    let other = GameBoy::new(cartridge(0x06));
+    assert!(save_snapshot(&slot, &other).is_err());
+    assert!(!tmp.exists());
+    gb.step().unwrap();
+    load_snapshot(&slot, &mut gb).unwrap();
+    assert!(gb.save_state().unwrap() == saved);
 }
 
 #[test]
