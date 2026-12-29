@@ -1,115 +1,59 @@
-<!-- generated-by: gsd-doc-writer -->
-# Testing
+# Tests and compatibility
 
-Cargo tests cover fixed and banked cartridges, Bus routing, instruction timing, serial transfers and the CLI.
+[Getting started](GETTING-STARTED.md) · [Development and CI](DEVELOPMENT.md) · [日本語](ja/TESTING.md)
 
-## Test Framework And Setup
-
-- Test framework: Cargo's built-in Rust test harness.
-- Unit tests live alongside the implementation in `src/`.
-- Integration tests live in `tests/cli.rs`, `tests/serial_rom.rs` and `tests/lcd_rom.rs`.
-- No third-party test framework is configured in `Cargo.toml`.
-- No global test setup file is required.
+`cargo test --locked` runs the headless suite. `cargo test --locked --all-features` adds SDL2 tests. Neither requires personal ROMs or physical devices. A successful header check is not a passing test ROM, and a passing ROM is not a live desktop check.
 
 ## Serial diagnostics
 
-Run `cargo run -- --test-rom roms/serial/pass.gb 6000` to execute the [post-boot fixture](../src/rom_test.rs). Only a complete five-byte `PASS\n` on the serial output succeeds. The optional limit defaults to 1,000,000 M-cycles, checked at instruction boundaries. Late output, `FAIL\n`, unexpected signals and unsupported opcodes fail with a PC and cycle count. This protocol is not a blargg or mooneye result detector.
+```sh
+cargo run -- --test-rom roms/serial/pass.gb 6000
+cargo run -- --test-rom roms/serial/timer_irq.gb 6000
+cargo test --test serial_rom
+```
 
-`cargo run -- --test-rom roms/serial/timer_irq.gb 6000` waits in HALT and checks a marker written by the timer interrupt handler after RETI. The controls in `src/rom_test.rs` stop the timer (timeout) or change only the marker (FAIL).
+The [runner](../src/rom_test.rs) reconstructs bits on the outgoing line. Only `PASS\n` as the first five completed bytes succeeds. `FAIL\n`, unexpected signals, unsupported opcodes and timeouts report PC and elapsed CPU M-cycles. The budget is checked at instruction boundaries; a late pass fails. See [limitations during CGB DMA](ARCHITECTURE.md#link-limitations).
 
-## Headless LCD and CPU checks
+`timer_irq.gb` waits in HALT and checks a marker after RETI. Stopping the timer causes a timeout; changing only the marker produces `FAIL\n`. **Do not use `--test-rom` to grade blargg or mooneye.**
 
-`cargo test --test lcd_rom` checks both complete VRAM transfers in Hello World and compares every background pixel after the blank restart frame. For each selected mooneye ROM it finds `quit@serial_dump` in the corresponding `.sym`, executes `LD B,B`, and verifies BC, DE and HL. A deliberately changed input to `bits/reg_f` must produce the failure signature. Host-side budgets are measured in M-cycles, not wall time. The [independent instruction comparison](ja/TESTING.md) used a flat memory bus, not hardware.
+## Focused checks
 
-The 75 mooneye ROMs include `bits/reg_f`, 13 timer cases, 13 CPU/interrupt cases, 6 OAM DMA cases, 14 instruction bus timing cases and 28 mapper tests. The instruction timing tests use the point at which DMA releases OAM to distinguish neighboring CPU cycles. The mapper tests have a separate 7,000,000 M-cycle limit for register sweeps.
+| Command | What counts as evidence |
+| --- | --- |
+| `cargo test --release blargg` | Full serial transcripts of `cpu_instrs` (11 subtests) and `instr_timing`. |
+| `cargo test --test cpu_dmg --test lcd_rom` | STOP and wake, DMG boot state, interrupt handling, timer, bus timing, DMA, bank switching and LCD. |
+| `cargo test --test lcd_rom mooneye_ppu` | All 12 PPU ROMs, including LCD restart reads and writes, STAT edges, scroll, sprites and OAM. |
+| `cargo test --test joypad_rom` | The [input ROM](../roms/joypad/joypad.asm) inverts only the expected 8×8 keycaps and restores the frame on release. Right and A share one input line. |
+| `cargo test --test cgb` | Model selection, banks, colors, priority, VRAM DMA and double-speed clocks. |
+| `cargo test --test save --test states` | Battery data on eight board types, RTC, stale writers, in-flight device state and rejection of corrupt or mismatched data. |
+| `cargo test --release --test dmg_sound -- --nocapture` | All 12 [APU ROMs](../tests/dmg_sound.rs) must show `DE B0 61`, transition from running (`80`) to success (`00`) and report `Passed` in RAM. |
+| `cargo test --all-features --test cli` | CLI errors, restarting with edited controls, snapshots, battery saves and dummy SDL audio/video. |
 
-`cargo test --release blargg` compares the full serial transcript of the combined `cpu_instrs` (11 subtests) and `instr_timing` MBC1 ROMs. This is separate from the CLI's five-byte diagnostic protocol.
+[mooneye checks](../tests/lcd_rom.rs) inspect BC, DE and HL after `LD B,B` at the ROM's `quit@serial_dump` symbol. `0305 080D 1522` passes; `4242 4242 4242` fails. A modified input to `bits/reg_f` is a negative control. Mapper sweeps have a separate 7,000,000 M-cycle budget.
 
 ## Frame and window checks
 
-The [reference image](../tests/fixtures/hello-world.pgm) was assembled independently from the `Tiles` and `Tilemap` data in [hello-world.asm](../roms/hello-world/hello-world.asm#L64-L158), not from a GameGirl frame. Decode each tile's eight pairs of bytes MSB first (second byte supplies the high bit). With BGP=`E4`, map colors 0–3 to gray values 255, 170, 85, 0. Join the first 20 tiles of each 32-tile map row for 18 rows. The result is a binary P5 image, 160×144, max value 255.
+`cargo test --test lcd_rom hello_world` checks both VRAM transfers, the blank restart frame and every subsequent background pixel against an [independent PGM](../tests/fixtures/hello-world.pgm). Decode the [assembly tiles](../roms/hello-world/hello-world.asm#L64-L158) MSB first, with the second byte supplying the high bit. BGP=`E4` maps colors 0–3 to 255, 170, 85, 0. Take the left 20 tiles of each 32-tile map row for 18 rows.
+
+`cargo test --features window window` compares the 640×576 software surface against the scaled image and checks CLI exit with dummy video. Injected SDL events are not physical keyboard or OS focus tests.
+
+## Games and resume
+
+The [game check](../examples/verify_games.rs) is separate from the regression suite. It needs the two specific, unbundled MIT games listed with [versions and hashes](ja/TESTING.md#実ゲームと再開).
 
 ```sh
-cargo test --test lcd_rom hello_world
-cargo test --features window window
+cargo run --release --example verify_games -- path/to/Patrick.gb path/to/TicTacToe.gb
 ```
 
-Only the second command needs SDL2. It checks all 640×576 RGB pixels using a software surface and runs the CLI for five periods using SDL's dummy driver. It does not need a desktop. For a visible window, see [configuration](CONFIGURATION.md).
+Both games responded to Start, Right and A in the core. After loading a snapshot in another process, continued execution matched the uninterrupted machine state and all 23,040 pixels. On a real Mac window, the browser recovered from an invalid ROM, opened both games and restored the CGB board after switching games. DMG gameplay beyond launch was checked in the core, not visually.
 
-## Joypad ROM
+## Peripherals
 
-`cargo test --test joypad_rom` executes the bundled [ROM-only program](../roms/joypad/joypad.asm). Its Joypad ISR increments C001; its VBlank ISR reads both P1 rows into C000 and updates the OAM palette bits. Tests check the Window separator, all eight 8×8 keycaps and the complete frame after each press and release. Right and A share one line: both can be held while generating only one falling edge. The ROM starts after boot and is not a serial pass/fail test.
-
-`cargo test --features window keyboard_events` injects SDL events, including repeat and focus loss, into the same frontend handler without a desktop. This does not test physical keys or OS focus delivery.
-
-## DMG compatibility and peripherals
-
-- `cargo test --test lcd_rom` runs the mooneye result checks, including eight PPU cases, DMG ABC boot registers, divider phase and interrupt cancellation. `cargo test --test cpu_dmg` checks STOP and button wake. `cargo test --release blargg` checks both CPU suites.
-- `cargo test --test save` starts fresh processes for eight battery board codes and checks offline time, corruption and stale writers. `cargo test --features window --test cli window_audio` runs the real CLI twice with dummy SDL drivers and checks the saved counter, error handling and raw save preservation.
-- `cargo test --test cartridge_devices` exercises MBC3 day carry, MBC5 motor state and a fixed camera frame. [Link diagnostics](../tests/link.rs) exercise two actual cores: `cargo test --test link` checks disconnected input, both directions and completion interrupts, and printer INIT (`81 00`) including recovery from a checksum error.
-- `cargo test --lib apu::` checks channel logic, stereo mixing and silence. `cargo test --release --test dmg_sound -- --nocapture` requires all 12 singles to present the `DE B0 61` signature, transition from running (`80`) to success (`00`) and report `Passed` in RAM.
-
-These checks do not require physical output. The separate [CoreAudio check and pulse fixture recipe](ja/TESTING.md#実デバイスの出力確認) used dummy video, a real 48 kHz stereo audio queue and six periods of a quiet synthetic pulse. Queue drain and normal exit verify playback submission, not acoustic quality.
-
-## Running Tests
-
-Run everything:
-
-```bash
-cargo test
+```sh
+cargo test --locked --release --all-features --test device_roms --test link --test cartridge_devices
+cargo test --locked --release --all-features --bin game_girl window::
 ```
 
-Run cartridge-focused tests:
+[Link tests](../tests/link.rs) check byte exchange and interrupts, printer packets, decompression and recovery after errors. The [diagnostic ROMs](../tests/device_roms.rs) check camera conversion, motor state and the transferred card. [Host tests](../tests/device_roms/host.rs) use dummy SDL and a private command path on Unix. They retry after a short frame (macOS) or rejected job and compare the full LCD or one-page PDF with expected pixels. Mock pad tests check reconnects and motor start/stop signals.
 
-```bash
-cargo test cartridge
-```
-
-Run Bus-focused tests:
-
-```bash
-cargo test bus
-```
-
-Run only the CLI integration test target:
-
-```bash
-cargo test --test cli
-```
-
-Run formatting and lint checks used during local verification:
-
-```bash
-cargo fmt --all -- --check
-cargo clippy --all-targets -- -D warnings
-```
-
-## Writing New Tests
-
-- Put pure module tests inside the same source file under `#[cfg(test)] mod tests`.
-- Put compiled binary behavior tests under `tests/`.
-- Use descriptive snake_case test names such as `rejects_rom_shorter_than_header` or `reports_missing_rom_file`.
-- Keep emulator fixtures small where possible. `tests/cli.rs` creates temporary ROM bytes in the test instead of depending on a large external fixture.
-- Use checked-in ROM suites under `roms/` only when the emulator behavior being tested is implemented enough to make the result meaningful.
-
-Current examples:
-
-| Area | File | Coverage |
-|------|------|----------|
-| Cartridge validation and metadata | `src/cartridge.rs` | Header length, title parsing, ROM/RAM size codes, unsupported type codes, ROM-only reads/writes. |
-| Bus routing | `src/bus.rs` | ROM delegation, WRAM/Echo RAM mirroring, OAM, I/O, HRAM, IE, unusable range, unmapped range behavior. |
-| CLI behavior | `tests/cli.rs` | Valid ROM load, `.GBC` extension handling, missing argument, invalid suffix, missing file, too-short ROM. |
-
-## Coverage Requirements
-
-No coverage threshold is configured. There is no `tarpaulin`, `llvm-cov`, `grcov`, or coverage configuration file in the repository.
-
-## CI Integration
-
-| Workflow | Trigger | Test-related behavior |
-|----------|---------|-----------------------|
-| `.github/workflows/rust.yml` | Push or pull request to `main` when Rust source files under `src/` change | Runs `cargo fmt --all`, `cargo clippy`, and `cargo test --verbose`. |
-| `.github/workflows/rust-clippy.yml` | Push, pull request, and a monthly schedule | Installs the stable Rust toolchain with clippy and uploads SARIF results. |
-| `.github/workflows/dependency-review.yml` | Pull request to `main` | Runs `actions/dependency-review-action@v4`. |
-
-CI also invokes the normal CLI on every `.gb` and `.gbc` in the repository. Successful loading does not imply successful execution. Only the named fixtures in the test sources are execution regressions.
+Physical rumble, capture and paper output are **unverified**. See [opt-in diagnostics](CONFIGURATION.md#physical-device-diagnostics). The separate [CoreAudio check](ja/TESTING.md#実デバイスの出力確認) established that a real playback queue drained, not that the speakers sounded correct. The [one-off CPU comparison](ja/TESTING.md#命令単体の独立照合) used a flat memory bus, not hardware.

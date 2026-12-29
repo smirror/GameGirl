@@ -1,63 +1,65 @@
 # Architecture
 
-GameGirl separates a reusable, headless Rust core from its CLI. The core does not print to the console, interpret ROM-specific success signals, or wait on host time.
+[Getting started](GETTING-STARTED.md) · [Tests](TESTING.md) · [日本語](ja/ARCHITECTURE.md)
 
-## Data flow
+## Entry points
 
-```text
-CLI ── inspect ──────► CartridgeHeader / Cartridge
- ├── --window ───────► GameBoy::frame() ──► SDL2
- └── --test-rom ─────► GameBoy { Cpu, Bus }
-         ▲                 │    ├── Cartridge
-         │                 │    ├── RAM / I/O / IE / IF
-         │                 │    ├── Timer / PPU / OAM DMA
-       verdict ◄── Step ───┘    └── Serial
-```
+The [CLI](../src/main.rs) selects the mode. The [library](../src/lib.rs) emulates hardware without pacing against the host clock, opening windows or interpreting ROM-specific results.
 
-- [main.rs](../src/main.rs) checks arguments and extensions. Inspection prints the header even for unsupported cartridge types. Test mode passes the result of `load_cartridge_file` to `GameBoy::new`.
-- [cartridge.rs](../src/cartridge.rs) owns the bytes and parsed header. It returns `CartridgeError` for short headers and unsupported formats. The [mapper](../src/cartridge/mapper.rs) controls the ROM windows and external RAM for ROM-only, MBC1, MBC2, MBC3, MBC5 and Camera. ROM reads are bounds-checked. A repeated header logo in bank 16 of a 1 MiB MBC1 cartridge is a heuristic for MBC1M wiring. MBC2 has 512 four-bit cells even when the header declares no external RAM. [BatterySave](../src/save.rs) persists battery RAM and the live [MBC3 RTC](../src/cartridge/rtc.rs) independently of CPU execution. The RTC advances once per 1,048,576 M-cycles, including STOP, and accounts for nonnegative elapsed host seconds when restored unless halted.
-- [gameboy.rs](../src/gameboy.rs) owns the CPU and Bus. It starts at `PC=0x0100` with post-boot DMG registers; it does not run a boot ROM.
+| Mode | Responsibility |
+| --- | --- |
+| ROM path | Print the [header](../src/cartridge.rs) and check cartridge support without running the CPU. |
+| `--test-rom` | The [runner](../src/rom_test.rs) observes serial output and a CPU cycle budget. |
+| `--window` or `--gui` | The [SDL2 frontend](../src/window.rs) handles input, presentation, audio and saves. The [browser](../src/window/browser.rs) pauses gameplay while open. |
+
+[GameBoy](../src/gameboy.rs) owns the CPU and Bus. It starts at `PC=0x0100` with post-boot registers, without running a boot ROM. `new` selects DMG or CGB from the header; `new_dmg` and `new_cgb` override it. WRAM has a deterministic, nonuniform initial pattern rather than all zeros or a replica of any one console.
 
 ## Instructions and time
 
-The [CPU](../src/cpu.rs) handles transfers, [arithmetic and logic](../src/cpu/alu.rs), branches, the stack and interrupts. `0x76` is HALT, not an indirect load. CB-prefixed operations share operand decoding; BIT never writes back. STOP gates the system clock until a selected P1 line is low. A stopped step advances host time and cartridge time only. Invalid instructions consume the opcode fetch cycle and return `UnsupportedOpcode` with PC restored to the faulting instruction.
+Each [CPU](../src/cpu.rs) read, write or idle cycle advances the [Bus](../src/bus.rs). **`Step::m_cycles` reports time already applied to the devices.** Inspecting memory via `bus().read8()` does not advance time.
 
-The [Bus](../src/bus.rs) advances one M-cycle per CPU read, write or idle cycle. `Step::m_cycles` reports elapsed time; it must not be applied a second time. Inspection via `GameBoy::bus().read8` does not advance time.
+- `m_cycles()` counts CPU M-cycles. The [timer](../src/timer.rs) divider advances by four per running cycle. Falling edges of the TAC-selected signal clock TIMA, including DIV resets and TAC changes. One M-cycle after overflow, TIMA reloads from TMA and requests IF.2.
+- `base_m_cycles()` counts normal-speed time at 1,048,576 cycles per second. In [CGB](../src/cgb.rs) double speed, two CPU cycles advance the LCD, audio and cartridge clock by one base cycle. A prepared KEY1 plus STOP incurs an approximate 2,050-cycle pause at the old speed.
+- Ordinary STOP waits for a selected P1 line to go low, advancing elapsed time and the cartridge only. HALT waits one cycle at a time. An enabled interrupt wakes the CPU even with IME off. With IME on, the highest-priority request takes five cycles. Vector selection between stack writes lets a change to IE cancel dispatch. EI takes effect after the next instruction; DI and RETI act immediately.
+- `0x76` is HALT, not an indirect load. CB operations share decoding; BIT never writes back. Invalid instructions consume the fetch cycle and return `UnsupportedOpcode` with PC restored to the faulting instruction.
 
-## Timer and interrupts
+## Cartridges and persistence
 
-[Timer](../src/timer.rs) advances its internal divider by four T-cycles per M-cycle. Falling edges clock TIMA, including those caused by DIV and TAC writes. One M-cycle after overflow it reloads TMA and requests IF bit 2.
+The [mapper](../src/cartridge/mapper.rs) controls ROM banks, RAM and cartridge devices. Missing ROM bytes read as `0xFF`. A repeated logo in bank 16 of a 1 MiB MBC1 ROM suggests MBC1M wiring. MBC2 has 512 four-bit cells regardless of the RAM size code.
 
-`step()` can also wait one cycle during HALT or service an interrupt in five M-cycles. An enabled request wakes the CPU even with IME off. With IME on, only the highest-priority enabled request is serviced. EI is delayed by one instruction; DI and RETI act immediately. The CPU resolves the vector between the two stack writes: a high-byte write to IE can cancel dispatch. At DMG ABC entry the divider first reaches `AC00` after 14 M-cycles.
+[BatterySave](../src/save.rs) persists RAM and the [MBC3 RTC](../src/cartridge/rtc.rs). The RTC advances during STOP and, unless halted, adds nonnegative elapsed host seconds on battery restore. A [snapshot](../src/state.rs) instead restores the machine at a step boundary. Decoding uses a separate candidate and only replaces the live machine on success. The [session](../src/window/session.rs) manages [save files](CONFIGURATION.md#save-files).
 
-## LCD timing
+## LCD timing and DMA
 
-The [PPU](../src/ppu.rs) owns LCDC, STAT, LY, LYC, VRAM and OAM. Every M-cycle advances four dots. Each 456-dot visible line has 80 dots of OAM scan and a transfer of at least 172 dots. SCX discards 0–7 pixels, a visible Window restarts the fetcher for six dots, and each fetched object costs six more plus up to five for the first object in a tile. HBlank takes the remaining time. OAM reads and STAT mode bits sample the final dot before a coincident transfer edge. CPU access to OAM is blocked in modes 2 and 3; VRAM is blocked only in mode 3. VBlank starts at line 144 of 154. Enabled STAT sources share one rising edge detector. Turning the LCD off resets the scan but preserves memory.
+The [PPU](../src/ppu.rs) advances four dots per base M-cycle. A normal visible line has 456 dots: 80 for OAM scan, at least 172 for transfer and the remainder for HBlank. Transfer adds SCX's low three bits, six dots for Window startup and six per fetched sprite plus up to five for the first in a tile. CPU access to OAM is blocked in modes 2 and 3; VRAM is blocked in mode 3.
+
+VBlank starts at line 144 of 154 and sets `Step::frame_ready` independently of interrupt handling. Enabled STAT sources share a rising-edge detector. DMG also pulses the OAM source at VBlank entry. Disabling the LCD resets scanning but retains memory. Restart skips the first OAM scan, shortens the first line by four dots and keeps the first frame white.
+
+[OAM DMA](../src/dma.rs) takes one setup cycle and copies 160 bytes, one per CPU M-cycle. Restart keeps the previous transfer running through setup. CPU reads on the occupied source bus see the transferred byte. VRAM uses a separate bus from cartridge and WRAM. CGB has two VRAM banks and eight WRAM banks. GDMA transfers consecutive blocks; HDMA uses HBlank. Each 16-byte block takes eight base cycles at either CPU speed.
 
 ## LCD output and input
 
-At the end of each visible transfer the [background renderer](../src/ppu/background.rs) samples LCDC, SCX, SCY, BGP and VRAM. It wraps the viewport on the 256×256 background, decodes the two tile bitplanes and writes palette shades into one row of the drawing buffer. VBlank swaps the two buffers. LCD off clears the display to white; the first scan after restart stays blank.
+The [background renderer](../src/ppu/background.rs) samples registers and VRAM at the end of each visible transfer. It wraps the viewport on a 256×256 background. The Window starts at WX−7 after a WY match; only drawn Window lines advance its row counter.
 
-`GameBoy::frame()` borrows the last complete `[[u8; 160]; 144]`, from lightest (0) to darkest (3). `Step::frame_ready` reports entry into VBlank independently of interrupt handling. The optional [SDL2 frontend](../src/window.rs) maps shades to RGB and scales by four with nearest-neighbor sampling. It polls events every 17,556 M-cycles even while the LCD is off. Only the frontend uses host time.
+[Sprites](../src/ppu/sprites.rs) use the first ten matching OAM entries. DMG favors smaller X then OAM order. CGB uses OPRI to choose ordering and tile attributes for banks, flips, palettes and priority. Transparency and background priority use unmapped color numbers.
 
-The DMG Window replaces the background starting at WX−7. A WY match is latched at the start of a line; only visible Window lines advance its internal row. [Sprites](../src/ppu/sprites.rs) use a mode-2 snapshot of OAM. The first ten Y matches compete by smaller X, then OAM order. Color zero is transparent. The winner's behind-BG flag tests the raw background or Window color number, not the mapped shade.
+VBlank publishes a complete 160×144 frame. `frame()` returns shades from white (0) to black (3); `color_frame()` provides 15-bit color in CGB mode. SDL scales by four with nearest-neighbor sampling and handles events every 17,556 base M-cycles even with the LCD off.
 
-`GameBoy::set_button` changes the [Joypad](../src/joypad.rs) without advancing the clock. Writes to FF00 select active-low rows. Either a button press or a change of selection can pull a previously high input line low and set IF.4. Keyboard mapping and releasing keys on focus loss belong to SDL, not the emulated device.
+`set_button()` updates the [joypad](../src/joypad.rs) without advancing time. FF00 selects active-low rows; a button press or row change can pull a line low and set IF.4. [Key mapping and release on focus loss](../src/window/input.rs) belong to the frontend.
 
-## OAM DMA
+## Serial port and peripherals
 
-Writing FF46 selects a source page for [DMA](../src/dma.rs). After one setup M-cycle the controller copies 160 bytes to OAM, one per M-cycle, without advancing the clock a second time. Restarting DMA lets the old transfer continue through the setup cycle. During the copy the CPU cannot use OAM, and reads on the occupied source bus see the transferred byte. VRAM uses a separate bus from cartridge and WRAM. This model does not cover pixel-fetch conflicts.
+The [serial port](../src/serial.rs) shifts one bit every 128 CPU M-cycles on the internal clock. Disconnected input is high. The eighth edge clears SC.7 and sets IF.3. External clock mode requires a peer. `Step::serial_start` reports SB at the request, not a completed transfer.
 
-## Serial port
+[step_linked](../src/link.rs) shares pre-shift data between two machines. The [printer](../src/link/printer.rs) handles initialization, image data including RLE, print and status packets. `take_page()` returns a grayscale image. `Cartridge::set_camera_frame()` accepts 128×112 luminance samples; `rumble_on()` reports the MBC5 motor signal. [Capture and printing](../src/window/devices.rs) require explicit host options.
 
-[Serial](../src/serial.rs) owns SB and SC. The internal clock shifts one bit every 128 M-cycles relative to the emulator's start, sampling a high input on the disconnected port. The eighth edge clears SC bit 7 and sets IF bit 3. External clock mode does not advance on CPU cycles alone.
+### Link limitations
 
-The [diagnostic runner](../src/rom_test.rs) distinguishes `Step::serial_start` (SB at the request) from `Step::serial_bit` (the output line). Restarting a partial transfer discards its incomplete byte.
-
-[step_linked](../src/link.rs) advances the earlier machine, preserving pre-shift data for both ends of a clock edge. `Printer::step` attaches an INIT-only printer. Camera captures use `Cartridge::set_camera_frame` with 128×112 post-sensor luminance values. `Cartridge::rumble_on` reports MBC5 motor state separately from the RAM bank.
+- `step_linked` schedules by CPU cycles. Base clocks drift when only one console runs at double speed. CGB fast serial mode is not implemented either.
+- `Step::serial_bit` carries only one bit per step. A long GDMA can span several shifts, so `--test-rom` can miss output and time out. See the [two synthetic comparisons](ja/TESTING.md#通信の制限を再現した条件).
 
 ## Sound and accuracy limits
 
-The [APU](../src/apu.rs) clocks its frame sequencer from falling edges of DIV bit 12, including DIV reset. It mixes two pulses, wave RAM and noise into bounded 48 kHz stereo PCM. `GameBoy::drain_audio` transfers those samples to the host. Only [SDL playback](../src/audio.rs) uses wall time or talks to a device.
+The [APU](../src/apu.rs) clocks the frame sequencer on falling edges of divider bit 12 (13 at double speed). It mixes two pulses, wave RAM and noise into 48 kHz stereo PCM. `drain_audio()` transfers samples to the host; only [SDL playback](../src/audio.rs) opens the device.
 
-The renderer samples OAM once per line, not per dot. Mid-line writes, special WX glitches, LCD restart timing, simultaneous link writes and analog audio filtering are not cycle- or signal-exact. See [testing](TESTING.md) and the [design study](dmg_core_design.md).
+Mid-line writes, special WX positions, DMA conflicts with pixel fetch, simultaneous link writes and analog audio filtering are not modeled exactly. See the [design study](dmg_core_design.md) and [test scope](TESTING.md).

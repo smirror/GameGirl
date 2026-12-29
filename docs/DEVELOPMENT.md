@@ -1,62 +1,38 @@
-<!-- generated-by: gsd-doc-writer -->
-# Development
+# Development and CI
 
-GameGirl is a Rust 2021 Cargo project. Development currently focuses on small, testable emulator-core modules and a thin CLI wrapper.
+[Getting started](GETTING-STARTED.md) · [日本語](ja/DEVELOPMENT.md)
 
-## Local Setup
+## Local checks
 
-1. Fork or clone the repository.
-2. Build the crate:
+The [Rust 2021 crate](../Cargo.toml) uses only the standard library by default. Start with a [focused test](TESTING.md) such as `cargo test --test cli` or `cargo test --lib bus::` before and after the change.
 
-   ```bash
-   cargo build
-   ```
+```sh
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+```
 
-3. Run tests before changing behavior:
+[Install SDL2](GETTING-STARTED.md#play) for the desktop checks:
 
-   ```bash
-   cargo test
-   ```
+```sh
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+cargo test --locked --workspace --all-features
+```
 
-4. Run formatting and lint checks before opening a pull request:
+Add `--release` to either test command to check optimized builds. To apply formatting, run `cargo fmt --all`.
 
-   ```bash
-   cargo fmt --all
-   cargo clippy --all-targets -- -D warnings
-   ```
+## Implementation boundaries
 
-No `.env` file, local service, database, or generated source step is required.
+- Keep argument handling and diagnostics in the [CLI](../src/main.rs), pacing and devices in the [SDL frontend](../src/window.rs), and emulated behavior in the [library](../src/lib.rs).
+- CPU accesses and waits advance the [shared clock](ARCHITECTURE.md#instructions-and-time). Do not apply the elapsed time again in a device or the frontend.
+- Test individual hardware rules next to their implementation. Put ROM, cross-device and CLI checks in [integration tests](../tests/). For a bug fix, start with a small case that reproduces the failure.
 
-## Build Commands
+## CI
 
-| Command | Description |
-|---------|-------------|
-| `cargo build` | Compiles the binary and library crate. |
-| `cargo run -- roms/hello-world/hello-world.gb` | Runs the CLI against the checked-in hello-world ROM fixture. |
-| `cargo test` | Runs unit tests, integration tests, and doc tests. |
-| `cargo test cartridge` | Runs tests whose names or module paths include `cartridge`. |
-| `cargo test bus` | Runs tests whose names or module paths include `bus`. |
-| `cargo test --test cli` | Runs the CLI integration tests in `tests/cli.rs`. |
-| `cargo fmt --all` | Formats all Rust code with rustfmt. |
-| `cargo fmt --all -- --check` | Checks Rust formatting without rewriting files. |
-| `cargo clippy --all-targets -- -D warnings` | Runs clippy for all targets and treats warnings as errors. |
+| Workflow | When and what it checks |
+| --- | --- |
+| [Rust](../.github/workflows/rust.yml) | Push to `main` and pull requests. Stable Rust formatting, all-feature Clippy and tests, then a default build that inspects every bundled ROM. Inspection does not execute a game. |
+| [CodeQL](../.github/workflows/codeql-analysis.yml) | Push to `main`, pull requests and weekly. Analyzes Rust and GitHub Actions. |
+| [Dependency Review](../.github/workflows/dependency-review.yml) | Dependency changes in pull requests. |
 
-## Code Style
-
-- Rust code follows standard rustfmt formatting. The repository uses `.editorconfig` for editor defaults and `.github/workflows/rust.yml` runs `cargo fmt --all`.
-- Clippy is used for linting. `.github/workflows/rust.yml` runs `cargo clippy`, and `.github/workflows/rust-clippy.yml` runs a SARIF-producing clippy analysis workflow.
-- Keep CLI behavior in `src/main.rs`; put reusable emulator logic in library modules exported by `src/lib.rs`.
-- Prefer small unit tests for pure emulator behavior and integration tests for compiled CLI behavior.
-- Avoid adding dependencies unless they remove meaningful implementation risk; `Cargo.toml` currently has an empty `[dependencies]` section.
-
-## Branch Conventions
-
-No formal branch naming convention is documented in the repository. Use short descriptive names that identify the work area, such as `feature/add-cpu` for feature work or `fix/rom-loading-error` for bug fixes.
-
-## PR Process
-
-- Keep each pull request focused on one subsystem or behavior change.
-- Run `cargo fmt --all`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` locally before requesting review.
-- Include tests for new cartridge, bus, CPU, timer, PPU, or CLI behavior.
-- Describe which ROM fixtures or focused tests were used for validation.
-- Watch CI results from `.github/workflows/rust.yml`, `.github/workflows/rust-clippy.yml`, and `.github/workflows/dependency-review.yml`.
+[Contributing and reporting issues](../CONTRIBUTING.md)

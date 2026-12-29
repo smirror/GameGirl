@@ -1,77 +1,35 @@
-<!-- generated-by: gsd-doc-writer -->
-# Getting Started
+# セットアップと最初の実行
 
-このガイドでは、GameGirl をローカルで build し、テストを実行し、現在の CLI で ROM を読み込むところまで進めます。
+[日本語ガイド](README.md) · [English](../GETTING-STARTED.md)
 
-## 前提条件
+## Rust だけで試す
 
-- Rust と Cargo が必要です。
-- このリポジトリは厳密な Rust version を pin していません。`Cargo.toml` に `rust-version` はなく、toolchain pin ファイルもありません。
-- `.github/workflows/rust-clippy.yml` では stable Rust toolchain を入れて clippy analysis を実行します。
-- database、外部サービス、emulator frontend、環境変数設定は不要です。
+[Rust と Cargo](https://www.rust-lang.org/tools/install) の stable 版を使います。すでにリポジトリがある場合は、そのルートで `cargo` の行から実行してください。
 
-## インストール手順
-
-1. リポジトリを clone します。
-
-   ```bash
-   git clone https://github.com/smirror/GameGirl.git
-   ```
-
-2. プロジェクトディレクトリへ移動します。
-
-   ```bash
-   cd GameGirl
-   ```
-
-3. Rust crate を build します。
-
-   ```bash
-   cargo build
-   ```
-
-4. テストを実行します。
-
-   ```bash
-   cargo test
-   ```
-
-## 最初の実行
-
-同梱の hello-world ROM fixture を使います。
-
-```bash
+```sh
+git clone https://github.com/smirror/GameGirl.git
+cd GameGirl
 cargo run -- roms/hello-world/hello-world.gb
 ```
 
-現在の CLI は、読み込んだ ROM の byte 数とヘッダー情報を表示します。
+`Loaded ROM: 32768 bytes` と `Header:` が表示されれば読み込み成功です。このコマンドではウィンドウは開きません。ビルド済みの ROM を同梱しているため、アセンブラは不要です。
 
-```text
-Loaded ROM: 32768 bytes
-Header:
-  title:
-  cartridge_type: RomOnly (0x00)
-  rom_size: 32768 bytes (code 0x00)
-  ram_size: 0 bytes (code 0x00)
-  cgb_flag: 0x00
-  header_checksum: 0xE7
-  global_checksum: 0x021B
-  entry_point: C3 50 01 00
+## ウィンドウを開く
+
+`window` 機能には SDL2 の開発用ファイルが必要です。macOS は Homebrew の `sdl2` と `pkg-config`、Debian / Ubuntu は `libsdl2-dev` を用意します。
+
+```sh
+cargo run --release --features window -- --window roms/hello-world/hello-world.gb
 ```
 
-## よくあるセットアップ問題
+[表示例](../images/hello-world.png)と同じ画面が出たら Esc で終了します。ROM パスの後に `180` を付けると約 3 秒で自動終了します。一覧から選ぶには [操作ガイド](PLAY.md)へ進んでください。
 
-| 症状 | 原因 | 対処 |
-|------|------|------|
-| `Usage: ... <rom.gb\|rom.gbc>` | ROM パスを渡していません。 | `--` の後に `.gb` または `.gbc` ファイルを渡します。 |
-| `File must be a .gb or .gbc file` | 拡張子が未対応です。 | `.gb` / `.gbc` のファイルを使います。`.GBC` のような大文字拡張子も受け付けます。 |
-| `could not read ROM ...` | ファイルが存在しない、または読めません。 | パスと権限を確認します。 |
-| `ROM is too short ... expected at least 336 bytes` | ファイルがカートリッジヘッダー領域より短いです。 | 実 ROM または `0x150` bytes 以上の fixture を使います。 |
-| `unsupported cartridge type ...` | ROM が未対応のカートリッジ種別です。 | [対応する種別](CONFIGURATION.md)を確認します。 |
+## 起動できないとき
 
-## 次に読むもの
-
-- `docs/ja/ARCHITECTURE.md`: モジュール構成とデータフロー。
-- `docs/ja/DEVELOPMENT.md`: 開発コマンドと作業前後の確認。
-- `docs/ja/TESTING.md`: テストコマンドと CI。
-- `docs/ja/CONFIGURATION.md`: 実行時入力と設定ファイル。
+| 症状 | 確認すること |
+| --- | --- |
+| `Window support is disabled` | Cargo の `--features window` は区切りの `--` **より前**、GameGirl の `--window` / `--gui` は後に指定します。 |
+| SDL2 のリンクに失敗 | SDL2 の開発用ファイルがあるか、macOS では `pkg-config --modversion sdl2` が成功するか確認します。 |
+| `could not read ROM` / `ROM is too short` | 作業ディレクトリとパス、読み取り権限、ファイルが壊れていないかを確認します。圧縮ファイルを直接開くことはできません。 |
+| `unsupported cartridge type` | [対応するヘッダーとカートリッジ](CONFIGURATION.md#対応する-rom)を確認します。 |
+| `State error` | 端末で原因を確認し、[既存の保存ファイルを保全](CONFIGURATION.md#保存ファイル)してください。 |

@@ -1,62 +1,38 @@
-<!-- generated-by: gsd-doc-writer -->
-# 開発
+# 開発手順と CI
 
-GameGirl は Rust 2021 の Cargo project です。現在は、小さくテストしやすい emulator core module と薄い CLI wrapper を中心に開発しています。
+[日本語ガイド](README.md) · [セットアップ](GETTING-STARTED.md) · [English](../DEVELOPMENT.md)
 
-## ローカルセットアップ
+## 変更前後の確認
 
-1. リポジトリを fork または clone します。
-2. crate を build します。
+[Rust 2021 の Cargo プロジェクト](../../Cargo.toml)です。既定のビルドは標準ライブラリのみで動作します。まず `cargo test --test cli` や `cargo test --lib bus::` など、[変更箇所に対応するテスト](TESTING.md)で期待値を確認します。
 
-   ```bash
-   cargo build
-   ```
+```sh
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+```
 
-3. 変更前後にテストを実行します。
+[SDL2 を用意](GETTING-STARTED.md#ウィンドウを開く)して、表示・入力を含む構成も確認します。
 
-   ```bash
-   cargo test
-   ```
+```sh
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+cargo test --locked --workspace --all-features
+```
 
-4. Pull request 前に format と lint を確認します。
+最適化の影響を見る場合は各 `cargo test` に `--release` を付けます。整形を適用する場合は `cargo fmt --all` を使います。
 
-   ```bash
-   cargo fmt --all
-   cargo clippy --all-targets -- -D warnings
-   ```
+## 実装の境界
 
-`.env`、local service、database、generated source step は不要です。
+- 引数とエラー表示は [CLI](../../src/main.rs)、実時間の調整とホスト機器は [SDL2 側](../../src/window.rs)、本体の規則は[コア](../../src/lib.rs)に置きます。
+- [共通時計](ARCHITECTURE.md#命令と時間)は CPU アクセスと待機で進めます。機器や描画側で同じ時間を二度加算しません。
+- 純粋な処理は実装の近くで単体試験し、機器の連携・ROM・CLI は [統合テスト](../../tests/)で確認します。不具合修正では、まず失敗を再現できる小さな例を用意します。
 
-## 開発コマンド
+## CI
 
-| コマンド | 説明 |
-|----------|------|
-| `cargo build` | binary crate と library crate を compile します。 |
-| `cargo run -- roms/hello-world/hello-world.gb` | 同梱の hello-world ROM fixture で CLI を実行します。 |
-| `cargo test` | unit test、integration test、doc test を実行します。 |
-| `cargo test cartridge` | 名前または module path に `cartridge` を含むテストを実行します。 |
-| `cargo test bus` | 名前または module path に `bus` を含むテストを実行します。 |
-| `cargo test --test cli` | `tests/cli.rs` の CLI integration test を実行します。 |
-| `cargo fmt --all` | rustfmt で Rust code を整形します。 |
-| `cargo fmt --all -- --check` | ファイルを書き換えずに format 差分を確認します。 |
-| `cargo clippy --all-targets -- -D warnings` | 全 target に clippy を実行し、warning を error として扱います。 |
+| ワークフロー | 実行条件と内容 |
+| --- | --- |
+| [Rust](../../.github/workflows/rust.yml) | `main` への push と PR。stable で整形、全機能の Clippy・テスト、既定ビルドによる同梱 ROM の読み込みを確認。最後の確認はゲームの実行試験ではありません。 |
+| [CodeQL](../../.github/workflows/codeql-analysis.yml) | `main` への push、PR、週次。Rust と GitHub Actions を解析。 |
+| [Dependency Review](../../.github/workflows/dependency-review.yml) | PR の依存関係の差分を確認。 |
 
-## コードスタイル
-
-- Rust code は rustfmt 標準に従います。`.editorconfig` が editor の基本設定を持ち、`.github/workflows/rust.yml` は `cargo fmt --all` を実行します。
-- lint には clippy を使います。`.github/workflows/rust.yml` は `cargo clippy` を実行し、`.github/workflows/rust-clippy.yml` は SARIF analysis を実行します。
-- CLI の引数処理や表示は `src/main.rs` に置き、再利用可能な emulator logic は `src/lib.rs` から公開する module に置きます。
-- emulator の純粋な処理には小さい unit test を、binary としての振る舞いには integration test を優先します。
-- `Cargo.toml` の `[dependencies]` は現在空です。意味のあるリスク削減や複雑さ削減がない限り、依存追加は避けます。
-
-## ブランチ規約
-
-明文化された branch naming rule はまだありません。`feature/add-cpu` や `fix/rom-loading-error` のように、作業内容が分かる短い名前を使います。
-
-## PR 前の確認
-
-- Pull request は 1 つの subsystem、挙動、またはドキュメント topic に絞ります。
-- review 前に `cargo fmt --all`、`cargo clippy --all-targets -- -D warnings`、`cargo test` を実行します。
-- cartridge、bus、CPU、timer、PPU、CLI の挙動を変える場合はテストを追加・更新します。
-- 検証に使った ROM fixture や focused test を説明します。
-- `.github/workflows/rust.yml`、`.github/workflows/rust-clippy.yml`、`.github/workflows/dependency-review.yml` の CI 結果を確認します。
+[変更提案と不具合報告](CONTRIBUTING.md)

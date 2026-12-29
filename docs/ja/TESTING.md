@@ -1,137 +1,104 @@
-<!-- generated-by: gsd-doc-writer -->
-# テスト
+# テストと検証結果
 
-GameGirl は Cargo 標準のテストで、カートリッジのバンク制御、Bus、CPU の命令と時間、シリアル、CLI を検証します。
+[日本語ガイド](README.md) · [開発手順と CI](DEVELOPMENT.md) · [English](../TESTING.md)
 
-## テストフレームワークとセットアップ
+`cargo test --locked` は SDL2 不要、`cargo test --locked --all-features` は SDL2 を使うテストも実行します。どちらも実ゲームの持ち込みや実機は不要です。**ヘッダーを読めたこと、ROM が合格を通知したこと、実画面で操作できたことは別の結果です。**
 
-- テストフレームワークは Cargo 標準の Rust test harness です。
-- 単体テストは `src/` 内の各実装ファイルにあります。
-- 統合テストは `tests/cli.rs`、`tests/serial_rom.rs`、`tests/lcd_rom.rs` にあります。
-- `Cargo.toml` に third-party test framework は設定されていません。
-- global setup file は不要です。
-
-## テスト実行
-
-すべて実行:
-
-```bash
-cargo test
-```
-
-cartridge に絞って実行:
-
-```bash
-cargo test cartridge
-```
-
-Bus に絞って実行:
-
-```bash
-cargo test bus
-```
-
-CLI integration test だけ実行:
-
-```bash
-cargo test --test cli
-```
-
-format と lint:
-
-```bash
-cargo fmt --all -- --check
-cargo clippy --all-targets -- -D warnings
-```
-
-## どこまで動作を確認したか
+## シリアル診断
 
 ```sh
 cargo run -- --test-rom roms/serial/pass.gb 6000
 cargo run -- --test-rom roms/serial/timer_irq.gb 6000
 cargo test --test serial_rom
-cargo test --test lcd_rom
-cargo test --release blargg
 ```
 
-- [自作 ROM](../../roms/serial/pass.gb) は [生成元](../../src/rom_test.rs)と全バイトを照合します。Boot ROM 後から実行するためのデータで、実機起動用のロゴは含めません。`SC.7` をポーリングし、未接続でも送信線から `PASS\n` を復元します。上限は命令境界で判定し、上限をまたいで完了した場合は時間切れです。
-- [タイマー診断](../../roms/serial/timer_irq.gb)は HALT からの復帰、`0x0050` の処理、RETI 後の PC・SP・IME、WRAM の値を確認します。タイマーだけを止めると時間切れ、書き込む値だけを変えると `FAIL\n` です。
-- [Hello World](../../roms/hello-world/hello-world.asm#L14-L58) は VBlank 待ち、LCD 停止、再開と `Done` 到達を検証します。タイル 1,120 バイトとマップ 576 バイトを転送元と照合し、LCD 再開後の最初の白いフレームと、その次の背景 23,040 画素を検証します。
-- [mooneye の対象一覧](../../tests/lcd_rom.rs)にある ROM は `.sym` の `quit@serial_dump` で `LD B,B` を実行したときだけ、BC・DE・HL を判定します。`0305 080D 1522` が合格、`4242 4242 4242` は明示的な失敗です。`reg_f` の入力だけを変えた対照例でも失敗を確認します。タイマーの 13 本には、TAC の変更と分周器の更新順を区別する `rapid_toggle` が含まれます。
-- mooneye 75 本の内訳は `bits/reg_f`、タイマー 13 本、CPU・割り込み 13 本、OAM DMA 6 本、命令のバスアクセス時刻 14 本、バンク制御 28 本です。命令の試験では DMA による OAM 制限が解ける時刻を基準に、アクセスが 1 M-cycle ずれていないかを検証します。バンク制御はレジスタの全値を試すため上限を 7,000,000 M-cycles とします。
-- blargg の `cpu_instrs` 統合版（全 11 項目）と `instr_timing` は MBC1 で実行し、最後の合格通知までのシリアル出力を全バイト比較します。CPU 速度を切り替える KEY1 は DMG には存在せず、読み取り値は `0xFF` です。
-- 命令単体の独立照合では [SingleStepTests/sm83 v1](https://github.com/SingleStepTests/sm83/tree/f9c30210245dd691661db39f5ace022c465ecc2f/v1) を使用しました。実際の `src/cpu.rs` をテスト用の 64 KiB 平坦メモリに接続し、通常命令 242 種と CB 命令 256 種（HALT、STOP、無効命令を除く）各 1,000 ケースで PC、SP、AF、BC、DE、HL、指定メモリと M-cycle ごとの読取・書込・待機を比較し、一致しました。これは別のエミュレータ由来のデータとの一回の照合です。通常の `cargo test` に外部データは必要ありません。IME / IE、実機の周辺回路やゲーム互換性の証明ではありません。
+[診断処理](../../src/rom_test.rs)は送信開始時の SB ではなく、送信線から復元した先頭 5 バイトが `PASS\n` のときだけ成功します。`FAIL\n`、想定外の信号、未対応命令、時間切れは PC と経過 M-cycle 数を表示して失敗します。上限は命令境界で判定し、上限をまたいだ完了も失敗です。[長い CGB DMA との併用には制限があります](ARCHITECTURE.md#通信の制限)。
 
-## 背景の期待画像とウィンドウの検証
-
-[期待画像](../../tests/fixtures/hello-world.pgm)はエミュレータの出力ではなく、[アセンブリの Tiles と Tilemap](../../roms/hello-world/hello-world.asm#L64-L158)から独立に作った PGM（P5、160×144、最大値 255）です。各タイルの 16 バイトを 2 バイトずつ、上位ビットから読みます。2 バイト目を色番号の上位ビットとし、BGP=`E4` なので色番号 0〜3 を輝度 255・170・85・0 に変換します。マップの各行 32 タイルの左 20 タイルを 18 行分並べます。
-
-```sh
-cargo test --test lcd_rom hello_world
-cargo test --features window window
-```
-
-2 行目だけ SDL2 が必要です。ソフトウェア描画の出力 640×576 画素を期待画像の 4 倍拡大と照合し、SDL のダミードライバで CLI を 5 フレーム分起動して終了を確認します。実際のウィンドウは[設定方法](CONFIGURATION.md)を参照してください。
-
-## 入力診断 ROM
-
-`cargo test --test joypad_rom` は [ROM-only の診断プログラム](../../roms/joypad/joypad.asm)を実行します。Joypad 割り込みで C001 の回数を増やし、VBlank 割り込みで JOYP の 2 行を C000 に保存して OAM のパレットを切り替えます。Window の区切り線と、8 個のボタンを押すと対応する 8×8 画素だけが反転し、解放で元に戻ることを全画面で照合します。右と A は入力線を共有するため、同時に押しても立ち下がりは 1 回です。ブート後から実行する ROM で、シリアル合否判定には使いません。
-
-`cargo test --features window keyboard_events` では SDL のイベントを表示側の処理に直接渡し、キーリピートとフォーカス喪失も検証します。物理キーや OS のイベント配送は対象外です。
-
-## DMG・CGB のゲームと再開
-
-[検証したゲームの版・操作手順と実機確認の方法](PLAY.md)を参照してください。`cargo test --test cgb --test states --test device_roms` は機種別のタイミング、復元と周辺機器のコア試験です。`cargo test --all-features --test cli` は SDL のダミードライバーを使い、実機なしで別プロセスからの復元、設定の再読込、不正なファイルの保全を試します。
+同梱の `pass.gb` は生成元と全バイトを照合します。`timer_irq.gb` は HALT から復帰し、タイマー割り込み処理後に RETI で戻って WRAM の値を検査します。タイマー停止なら時間切れ、値だけを変えれば `FAIL\n` になることも試します。
 
 ## DMG の互換性と周辺機器
 
-リポジトリ直下で実行します。ROM を読み込めたことと、合格信号を受け取ったことは区別します。
+| 対象 | コマンド | 判定 |
+| --- | --- | --- |
+| CPU | `cargo test --release blargg` | `cpu_instrs` 統合版（11 項目）と `instr_timing` のシリアル出力を最後まで比較。 |
+| 起動・割り込み | `cargo test --test cpu_dmg --test lcd_rom` | STOP 復帰、起動レジスタ、DIV 位相、割り込み取消、タイマー、DMA、バス時刻、バンク制御。 |
+| LCD | `cargo test --test lcd_rom mooneye_ppu` | 起動時の読み書き、LYC・STAT、SCX、OBJ、OAM を含む **12 本**。`cargo test --lib ppu::` でドット境界も検査。 |
+| 入力 | `cargo test --test joypad_rom` | [診断 ROM](../../roms/joypad/joypad.asm) の全画面を押下前後で比較。各ボタンの 8×8 画素だけが反転し、解放で元に戻る。右と A は同じ入力線を共有。 |
+| バッテリー | `cargo test --test save` | 8 種の基板で別プロセスの保存・復元、時計、破損、別 ROM、競合を検査。 |
+| 通信 | `cargo test --test link` | 2 台のデータ交換と IF.3、未接続時の入力、プリンタの初期化・圧縮データ・パレット・不正パケット後の復帰。 |
+| 音源 | `cargo test --lib apu::` と `cargo test --release --test dmg_sound -- --nocapture` | [音源 ROM 全 12 本](../../tests/dmg_sound.rs)で RAM の署名 `DE B0 61`、状態 `80` → `00`、`Passed` のすべてを要求。 |
 
-| 対象 | コマンドと判定 |
-| --- | --- |
-| LCD 転送 | `cargo test --test lcd_rom mooneye_ppu`。SCX、OBJ、STAT、OAM の 8 本を終了位置のレジスタで判定します。`cargo test --lib ppu::` は Window を含むドット境界を検査します。 |
-| セーブ | `cargo test --test save`。別プロセスで 8 種の基板の書き込みと復元を行い、破損、別 ROM、競合も検査します。`cargo test --features window --test cli window_audio` はダミーの映像・音声で CLI を 2 回起動し、保存カウンタの増加と `.sav` の保護を検査します。 |
-| CPU | `cargo test --test cpu_dmg` で STOP 復帰を、`cargo test --test lcd_rom` で `boot_regs-dmgABC`・`boot_div-dmgABCmgb`・`interrupts/ie_push` を、`cargo test --release blargg` で既存の命令とタイミングを検査します。 |
-| 通信 | `cargo test --test link`。未接続時は `FF`、2 台で送信値の交換と双方の IF.3、プリンタ INIT で `81 00`、チェックサムエラー後の復帰を確認します。接続方法は [ROM 診断](../../tests/link.rs)を参照してください。 |
-| カートリッジ | `cargo test --test cartridge_devices`。MBC3 の日付桁上げ、MBC5 の振動信号とバンク、カメラの固定入力から全 1,792 行分のタイルデータを照合します。実カメラやモーターは使用しません。 |
-| 音声 | `cargo test --lib apu::` と `cargo test --release --test dmg_sound -- --nocapture`。全 12 本で RAM の署名 `DE B0 61`、実行中 `80` から終了 `00` への遷移、`Passed` をすべて要求します。これだけではホストの再生確認にはなりません。 |
+[mooneye の対象一覧](../../tests/lcd_rom.rs)は各 ROM の `.sym` にある `quit@serial_dump` で `LD B,B` を実行したときに BC・DE・HL を検査します。`0305 080D 1522` は合格、`4242 4242 4242` は失敗です。`bits/reg_f` は入力を変えた対照例でも失敗を確認します。バンク制御の全値試験では上限を 7,000,000 M-cycles に延ばします。
+
+### 通信の制限を再現した条件
+
+`4eba09c` で合成 ROM を使った個別の比較です。下記は自動テストの合格項目ではありません。
+
+| 条件 | 対照 | 観測した問題 |
+| --- | --- | --- |
+| 2 台が 1 バイト交換後もループし、`step_linked` を計 30,000 回呼ぶ | 両方通常速・両方倍速では基準時計の差は 0 | 内部クロック側の CGB だけを KEY1 と STOP で倍速にすると、相手の DMG と **21,979 基準 M-cycles** のずれ。交換したバイトは一致。 |
+| CGB で `PASS\n` の各バイトの送信開始直後に GDMA を行い、SC.7 が下がるのを待つ | 1 ブロックなら 40 bit を観測し 5,122 M-cycles で合格 | 128 ブロックでは 5 バイトとも転送完了しても `Step::serial_bit` は計 **5 回**しか届かず、上限 10,000 M-cycles で時間切れ。 |
+
+### 背景の期待画像と表示
+
+`cargo test --test lcd_rom hello_world` では [Hello World](../../roms/hello-world/hello-world.asm) が転送したタイル 1,120 バイトとマップ 576 バイト、LCD 再開直後の白いフレーム、続く背景の全 23,040 画素を検査します。
+
+[期待画像](../../tests/fixtures/hello-world.pgm)はエミュレータの出力ではなく、アセンブリの `Tiles` と `Tilemap` から作った PGM（P5、160×144、最大値 255）です。タイルを 2 バイトずつ上位ビットから読み、2 バイト目を色番号の上位ビットとします。BGP=`E4` の色番号 0〜3 を輝度 255・170・85・0 に変換し、各行 32 タイルの左 20 タイルを 18 行分並べます。
+
+`cargo test --features window window` ではソフトウェア描画の 640×576 画素を 4 倍の期待画像と照合し、ダミー表示で CLI の自動終了を確認します。実際の OS の入力配送やモニター出力は検査しません。
 
 ### 実デバイスの出力確認
 
-macOS では `SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software SDL_AUDIODRIVER=coreaudio cargo run --release --features window -- --window --audio pulse.gb 6` を使用しました。`pulse.gb` は確認用の一時 ROM です。再現するには空の 32 KiB ROM の `0100` から、次の各 `(レジスタ下位, 値)` を `3E 値 E0 下位` で書き、最後に `18 FE` で待機します。音量は小さく設定してください。
+macOS では映像だけをダミーにして CoreAudio（48 kHz ステレオ）に短いパルス音を送り、キューの消費と正常終了を確認しました。コアの出力は 6 期間で左右同一の 4,821 フレーム、ピーク 64/32768 でした。スピーカーの音圧や音質は測定していません。
+
+再現用の `pulse.gb` は同梱していません。ゼロ埋めした 32 KiB ROM の `0100` から次の各組（レジスタ下位、値）を `3E 値 E0 下位` で書き、最後に `18 FE` で待機します。音量を下げてから実行してください。
 
 ```text
 (26,00) (26,80) (24,00) (25,22) (16,80) (17,10) (18,E0) (19,86)
 ```
 
-同じ信号をコアから取り出すと 6 期間で左右同一の 4,821 フレーム、ピーク 64/32768 でした。映像だけをダミーにして CoreAudio（48 kHz、ステレオ）へ送り、キュー消費と終了コード 0 を確認しました。スピーカーからの音圧や音質は測定していません。
+```sh
+SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software SDL_AUDIODRIVER=coreaudio cargo run --release --features window -- --window --audio pulse.gb 6
+```
 
-## 新しいテストを書くとき
+### 命令単体の独立照合
 
-- pure module のテストは同じ source file の `#[cfg(test)] mod tests` に置きます。
-- binary としての振る舞いは `tests/` 配下の integration test に置きます。
-- `rejects_rom_shorter_than_header` や `reports_missing_rom_file` のように、何を確認しているか分かる snake_case 名にします。
-- 可能な限り fixture は小さく保ちます。`tests/cli.rs` は巨大な外部 fixture ではなく、テスト内で temporary ROM bytes を作ります。
-- `roms/` 配下の ROM suite は、対象の emulator 機能が実装済みで、結果が意味を持つ段階で使います。
+[SingleStepTests/sm83 v1](https://github.com/SingleStepTests/sm83/tree/f9c30210245dd691661db39f5ace022c465ecc2f/v1) と `src/cpu.rs` を 64 KiB の平坦なメモリで比較しました。通常命令 242 種と CB 命令 256 種（HALT、STOP、無効命令を除く）各 1,000 ケースで PC、SP、AF、BC、DE、HL、指定メモリと M-cycle ごとの読み書き・待機が一致しました。別のエミュレータ由来のデータとの単発の比較で、IME / IE や周辺回路の検証ではありません。通常のテストでは外部データを使いません。
 
-現在の例:
+## CGB とステート
 
-| 領域 | ファイル | カバー範囲 |
-|------|----------|------------|
-| Cartridge validation と metadata | `src/cartridge.rs` | ヘッダー長、タイトル解析、ROM/RAM size code、未対応 type code、ROM-only read/write。 |
-| Bus routing | `src/bus.rs` | ROM delegation、WRAM/Echo RAM mirror、OAM、I/O、HRAM、IE、未使用領域、未マップ領域。 |
-| CLI behavior | `tests/cli.rs` | valid ROM load、`.GBC` 拡張子、引数なし、不正拡張子、missing file、短すぎる ROM、未対応 cartridge type でも header を表示すること。 |
+- `cargo test --test cgb`：機種判定、バンク、色と優先順位、GDMA / HDMA、KEY1 と倍速時のタイマー・描画・音声を確認します。
+- `cargo test --test states`：DMA や通信の途中でも復元後の動作を比較し、破損・別 ROM・非対応版を拒否した後の本体状態も確認します。
+- `cargo test --all-features --test cli`：ダミーの SDL ドライバーで CLI を再起動し、設定の再読込、ステート復元、バッテリーセーブと既存ファイルの保全を確認します。
 
-## Coverage 要件
+## 実ゲームと再開
 
-coverage threshold は設定されていません。`tarpaulin`、`llvm-cov`、`grcov`、coverage 設定ファイルもありません。
+次の MIT ライセンスのゲームを使った個別の確認です。ROM は同梱していません。
 
-## CI 連携
+| ゲーム | ROM SHA-256 | 右入力で変化した画素 | A 入力と無入力の差 |
+| --- | --- | ---: | ---: |
+| [Patrick’s Pocket Challenge v1.1](https://github.com/tobiasvl/pocket-patrick/releases/tag/v1.1)（DMG） | `12311025217904b6a69068062519595e487945199e6260e0aa29328e80cc5655` | 135 | 283 |
+| [GB Tic-Tac-Toe d20409c](https://github.com/colortelevision/gb-tictactoe/tree/d20409c58e4fa4a25ce5f07dbfd51de64d864c3c)（CGB、RGBDS 1.0.5 用にアセンブラ構文のみ更新） | `252009cb20347028974fa64a1796946141a1d8f4600ea110185ece238555ae45` | 56 | 174 |
 
-| Workflow | Trigger | テスト関連の挙動 |
-|----------|---------|------------------|
-| `.github/workflows/rust.yml` | `main` への push / pull request で `src/` 配下の Rust source が変わったとき | `cargo fmt --all`、`cargo clippy`、`cargo test --verbose` を実行します。 |
-| `.github/workflows/rust-clippy.yml` | push、pull request、月次 schedule | stable Rust toolchain と clippy を入れ、SARIF 結果を upload します。 |
-| `.github/workflows/dependency-review.yml` | `main` への pull request | `actions/dependency-review-action@v4` を実行します。 |
+```sh
+cargo run --release --example verify_games -- path/to/Patrick.gb path/to/TicTacToe.gb
+```
 
-CI の `Verify ROM loading` は同梱 `.gb` / `.gbc` 全件を通常の CLI で読み込みます。これは起動や実行の合格判定ではありません。`--test-rom` は先頭 5 バイトを判定する専用モードで、blargg や mooneye の合否は上記の Cargo テストで確認します。
+**コア試験**：[検証プログラム](../../examples/verify_games.rs)が 300 期間待ち、CGB では下で 2 人対戦を選び、両方で Start → 右 → 保存 → A と進めます。DMG では開始行以外に 4 種類の絵柄、CGB では無彩色以外の画素を確認しました。別プロセスで復元後に A を 3 期間押して 70 期間離すと、連続実行と本体状態（DMG 87,705 / CGB 204,578 バイト）・全 23,040 画素が一致しました。
+
+**Mac の実画面**：`--gui` で短すぎる ROM のエラーから DMG を開き、一覧のキャンセル、CGB への切替、保存、DMG 経由での CGB 再起動、復元、Esc 終了を確認しました。CGB の保存時と復元時の画面は全画素一致しました。DMG のプレイ開始以降を確認したのはコア試験です。
+
+## 周辺機器の模擬試験
+
+```sh
+cargo test --locked --release --all-features --test device_roms --test link --test cartridge_devices
+cargo test --locked --release --all-features --bin game_girl window::
+```
+
+| 対象 | 模擬した操作と結果 |
+| --- | --- |
+| パッド | SDL イベントで押下・解放、切断・再接続を再現。振動 `(0x6000, 200 ms)` と停止 `(0, 0)` の指示が計 5 組一致。診断 ROM では A で表示が反転し、解放で復帰。 |
+| カメラ | 短いフレームで失敗後に再起動。模擬 `ffmpeg` の 128×112 の合成画像をカートリッジで 4 階調に変換し、余白を含む LCD 全 23,040 画素が一致。 |
+| プリンタ | 模擬 `lp` のジョブ拒否後に再起動。送信先と部数を検査し、1 ページの PDF 全 10,240 画素が ROM の 160×64 のカードと一致。 |
+
+[コア側の試験](../../tests/device_roms.rs)とは別に、[ホスト側の試験](../../tests/device_roms/host.rs)では Unix の一時ディレクトリ内の模擬コマンドに `PATH` を限定し、ダミー表示で保存した本体状態から画素を比較します。カメラ入力経路は macOS 限定です。**物理的な振動、撮影、紙への出力は未確認**です。[実機を使う診断](PLAY.md#実機を使う診断)とは区別してください。

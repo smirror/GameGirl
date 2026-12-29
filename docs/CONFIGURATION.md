@@ -1,94 +1,72 @@
-<!-- generated-by: gsd-doc-writer -->
-# Configuration
+# Command line and saves
 
-GameGirl currently has almost no runtime configuration. The emulator foundation is configured by Cargo metadata, repository tooling files, GitHub Actions workflow files, and the ROM path passed to the CLI.
+[Getting started](GETTING-STARTED.md) · [日本語](ja/CONFIGURATION.md)
 
-## Environment Variables
+## Modes
 
-No application environment variables are read by `src/main.rs`, `src/cartridge.rs`, or `src/bus.rs`.
-
-| Variable | Required | Default | Description |
-|----------|----------|---------|-------------|
-| None | No | None | The current Rust code does not reference environment variables. |
-
-## Config File Format
-
-| File | Format | Purpose |
-|------|--------|---------|
-| `Cargo.toml` | TOML | Defines the Rust package name, version, edition, license metadata, repository, readme, keywords, and dependencies. |
-| `Cargo.lock` | TOML-like Cargo lockfile | Pins the resolved dependencies, including the optional SDL2 frontend. |
-| `.editorconfig` | EditorConfig | Sets UTF-8, LF endings, final newlines, four-space indentation by default, two-space YAML indentation, and Markdown trailing-space behavior. |
-| `renovate.json` | JSON | Configures Renovate. |
-| `.github/labeler.yml` | YAML | Maps changed files to repository labels. |
-| `.github/dependabot.yml` | YAML | Configures weekly GitHub Actions and Go module dependency update checks. |
-| `.github/auto_assign.yml` | YAML | Configures pull-request auto-assignment behavior. |
-| `.github/workflows/rust.yml` | YAML | Runs formatting, clippy, and tests for Rust source changes on `main`. |
-| `.github/workflows/rust-clippy.yml` | YAML | Runs a scheduled and PR/push clippy SARIF analysis workflow. |
-| `.github/workflows/dependency-review.yml` | YAML | Runs dependency review on pull requests. |
-
-`Cargo.toml` is the main project configuration file:
-
-```toml
-[package]
-name = "game_girl"
-version = "0.1.0"
-edition = "2021"
-license = "MIT"
-description = "A GameBoy emulator written in Rust"
-
-[features]
-window = ["dep:sdl2"]
-
-[dependencies]
-sdl2 = { version = "0.38", optional = true, default-features = false }
-```
-
-## Desktop window
-
-Only the `window` feature links SDL2. Install SDL2 development files first (Homebrew `sdl2` and `pkg-config` on macOS, `libsdl2-dev` on Debian/Ubuntu). On macOS Cargo uses pkg-config to locate the library.
+Pass [GameGirl arguments](../src/main.rs) after Cargo's `--`. The default build needs neither SDL2 nor application settings.
 
 ```sh
-cargo run --release --features window -- --window roms/hello-world/hello-world.gb
+cargo run -- roms/hello-world/hello-world.gb
+cargo run -- --test-rom roms/serial/pass.gb 6000
+cargo run --release --features window -- --gui ./roms
+cargo run --release --features window -- --window roms/joypad/joypad.gb 180
 ```
 
-Try `roms/joypad/joypad.gb` instead of Hello World for a button display. Arrows control the D-pad, Z/X are A/B, Backspace is Select, and Enter is Start. Losing focus releases all buttons.
+| Arguments | Action |
+| --- | --- |
+| `ROM` | Inspect the header without executing the ROM. |
+| `--test-rom ROM [max-m-cycles]` | Run a [serial diagnostic](TESTING.md#serial-diagnostics). Default: 1,000,000 CPU M-cycles. |
+| `--gui [options] [directory]` | Browse from the given directory or the current one. |
+| `--window [options] ROM [max-frames]` | Play until exit or for the given number of frame periods. |
 
-Escape or closing the window exits. An optional positive `[max-frames]` after the path bounds the run by frame periods (17,556 M-cycles each), even if the LCD is off. This is not a ROM pass/fail detector.
+Limits must be positive integers. A frame period is 17,556 base M-cycles (35,112 CPU M-cycles at double speed), even with the LCD off. Reaching the frame limit does not indicate a passing ROM.
 
-`--window --audio <rom.gb> [max-frames]` opens the default SDL audio device at 48 kHz stereo. Without `--audio` no audio output device is required. The emulated sound registers work in both modes.
+## Window options
 
-Only window mode loads and saves battery-backed cartridges. A successful exit commits `<rom-path>.ggsav` next to the ROM. This is a versioned GameGirl file, not raw `.sav`. Missing saves start fresh. Corrupt, mismatched or concurrently modified files are not silently replaced. Keep the folder writable and preserve any `.ggsav.tmp` after an interrupted write for recovery.
+Put options after `--gui` or `--window` and before the path.
 
-## Required vs Optional Settings
+- `--audio`: play 48 kHz stereo on the default device. Sound registers work without playback.
+- `--controls FILE`: load a key map or create a template if absent. Edit and restart with the same option.
+- `--window` only: `--resume` loads a state at launch; `--save-state` writes one on normal exit. They can be combined.
+- `--window` only: select **one** of `--camera NAME` and `--printer QUEUE` for [device diagnostics](#physical-device-diagnostics). Both disable state loading, including F8.
 
-Pass a ROM path to inspect its header, or `--test-rom <path> [max-m-cycles]` to [run a serial diagnostic](TESTING.md). The optional budget must be a positive integer and defaults to 1,000,000 M-cycles.
+## Controls
 
-| Setting | Required | Validation | Failure behavior |
-|---------|----------|------------|------------------|
-| ROM path argument | Yes | Must be present as the first positional argument. | Prints `Usage: {program} <rom.gb|rom.gbc>` and exits with failure. |
-| ROM path extension | Yes | Extension must be `.gb` or `.gbc`, case-insensitive. | Prints `File must be a .gb or .gbc file` and exits with failure. |
-| ROM file readability | Yes | `std::fs::read` must successfully read the file. | Returns a `CartridgeError::Io` message. |
-| ROM header length | Yes | ROM must be at least `MIN_CARTRIDGE_HEADER_LEN` bytes. | Returns a `CartridgeError::TooShort` message. |
-| Cartridge type | Yes | `0x00` ROM-only, `0x01–03` MBC1, `0x05–06` MBC2, `0x0F–13` MBC3, `0x19–1E` MBC5, `0xFC` Camera. | Other type codes return `CartridgeError::UnsupportedCartridgeType`. |
-| ROM size code | Yes | Codes `0x00` through `0x08` are supported. | Other codes return `CartridgeError::UnsupportedRomSize`. |
-| RAM size code | Yes | Codes `0x00` through `0x05` are supported. | Other codes return `CartridgeError::UnsupportedRamSize`. |
+In the browser, use ↑/↓ or Page Up/Down, Enter/→ to open, and Backspace/← for the parent directory. You can also click or drop a file. If a name contains `?`, check the window title. After a load error, select another ROM or cancel.
 
-## Defaults
+| During play | Keyboard | Controller |
+| --- | --- | --- |
+| Directions | Arrows | D-pad |
+| A / B | Z / X | A / B |
+| Select / Start | Backspace / Enter | Back / Start |
 
-| Area | Default | Location |
-|------|---------|----------|
-| Cargo edition | Rust 2021 | `Cargo.toml` |
-| Runtime dependencies | Standard library by default; SDL2 with `--features window` | `Cargo.toml` |
-| Bus WRAM | Zero-filled `[u8; 0x2000]` | `src/bus.rs` |
-| Bus OAM | Zero-filled `[u8; 0xA0]` | `src/bus.rs` |
-| Bus I/O registers | Zero-filled `[u8; 0x80]` | `src/bus.rs` |
-| Bus HRAM | Zero-filled `[u8; 0x7F]` | `src/bus.rs` |
-| Interrupt enable byte | `0` | `src/bus.rs` |
-| Unusable and unmapped reads | `0xFF` | `src/bus.rs` |
-| ROM-only writes | Ignored | `src/cartridge.rs` |
+F1 (Ctrl/Cmd+O) pauses play and opens the browser in `--gui`. F5 (Ctrl/Cmd+S) saves a state and F8 (Ctrl/Cmd+L) restores it in either mode. Esc cancels browsing if a game is active, otherwise it exits the browser or the game. Losing focus releases buttons and stops rumble.
 
-## Per-Environment Overrides
+The controls file needs all eight assignments: `button = SDL key name, SDL controller button`, e.g. `A = Space, y`. Use each key and each controller button once. Escape, F1, F5 and F8 are reserved. Invalid or oversized files (over 16 KiB) fall back to defaults without rewriting the file. I/O errors stop startup.
 
-No development, staging, production, or test-specific application configuration files are present. The repository does not include `.env`, `.env.example`, `.env.development`, `.env.production`, Docker, or deployment-platform configuration files.
+## ROM support
 
-CI behavior is controlled separately by files under `.github/workflows/`.
+- Use `.gb` or `.gbc` (case-insensitive). The header byte at `0x0143`, not the extension, selects CGB (`0x80` or `0xC0`) or DMG (other values).
+- [Header parsing](../src/cartridge.rs) requires at least 336 bytes, ROM size codes `0x00`–`0x08` and RAM size codes `0x00`–`0x05`.
+- Board codes (hex): ROM-only `00`, MBC1 `01`–`03`, MBC2 `05`–`06`, MBC3 `0F`–`13`, MBC5 `19`–`1E`, Camera `FC`. An unsupported board still fails after printing an otherwise readable header. Loading does not imply compatibility.
+
+## Save files
+
+Both desktop modes use the ROM directory. Inspection and `--test-rom` do not load or save progress.
+
+| For `game.gb` | Contents | Written when |
+| --- | --- | --- |
+| `game.gb.ggsav` | Battery RAM and clock, separate from raw `.sav` files | Normal exit or switch to another ROM |
+| `game.gb.ggstate` | One machine snapshot including cartridge RAM and clock, not the external peer or host devices (`GGSTATE` v1, up to 512 KiB) | Save shortcut or `--save-state` |
+
+Reopen the same ROM and press F8 to resume. **An older state can roll back the battery save on exit or switch.** Back up important progress first. Avoid running two sessions with the same files. Check stderr on `State error`; preserve corrupt, mismatched or newer files and any interrupted `.ggsav.tmp` or `.ggstate.tmp` for recovery. Checksums detect accidental corruption only.
+
+## Physical device diagnostics
+
+The [automated tests](TESTING.md#peripherals) simulate the devices. Physical rumble, photography and paper output are **unverified**. To create [diagnostic ROMs](../examples/device_roms.rs), run `cargo run --example device_roms -- ./local-diagnostics` in a checkout with a fresh, private output directory. Launch `rumble.gb` with `--window` to check that A inverts the image and activates a supported motor until release, loss of focus or disconnection.
+
+**Confirm the exact target and permission before capture or printing.** `--gui` does neither. Use the following `--window` arguments only for the intended diagnostic:
+
+- `--camera "Camera name" ./local-diagnostics/camera.gb`: use the unique device name, starting with a letter, not an index or screen. FFmpeg/AVFoundation on macOS captures one silent frame. Aim only at a black-and-white test card and check the central 128×112 image. Keep the folder out of sync services; RAM and snapshots can retain the image.
+- `--printer QueueName ./local-diagnostics/printer.gb`: `lp` submits one copy of a one-page PDF to the named CUPS queue. Check the 160×64 image and white-to-black strip on paper. A job ID only confirms submission; check the queue before retrying.
