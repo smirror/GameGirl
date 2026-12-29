@@ -6,6 +6,7 @@ GameGirl は Rust のライブラリと CLI に分かれます。コアはファ
 
 ```text
 CLI ── ヘッダー表示 ──► CartridgeHeader / Cartridge
+ ├── --window ────────► GameBoy::frame() ──► SDL2
  └── --test-rom ──────► GameBoy { Cpu, Bus }
          ▲                  │    ├── Cartridge
          │                  │    ├── RAM / I/O / IE / IF
@@ -36,6 +37,14 @@ CLI ── ヘッダー表示 ──► CartridgeHeader / Cartridge
 
 全 154 行のうち 144 行目の開始時に VBlank を要求します。STAT は有効なモード条件と LY=LYC 条件をまとめ、信号が 0 から 1 になるときだけ割り込みを要求します。
 
+## 背景描画と表示
+
+[背景描画](../../src/ppu/background.rs)は各表示行の Mode 3 終了時に VRAM とレジスタを参照します。SCX / SCY で 256×256 の背景を折り返し、LCDC の bit 3 でマップ、bit 4 でタイル番号の符号を選びます。タイルの 2 枚のビットプレーンから色番号を求め、BGP で明るさに変換します。行の途中のレジスタ変更には未対応です。
+
+VBlank で描画用と公開用のバッファを交換します。`GameBoy::frame()` は公開中の `[[u8; 160]; 144]` を参照し、0 が最も明るく、3 が最も暗い値です。`Step::frame_ready` は割り込みの許可状態と無関係に VBlank への移行を通知します。LCD 停止時は白に戻り、再開後の最初のフレームも白です。
+
+[任意の SDL2 表示](../../src/window.rs)は 4 階調を RGB に変換して最近傍法で 4 倍表示します。LCD 停止中も応答できるよう、VBlank を待たず 17,556 M-cycles ごとにイベントを処理します。実時間の調整は表示側のみで行います。
+
 ## OAM DMA
 
 `FF46` への書き込みで [DMA](../../src/dma.rs) の転送元ページを選択します。準備に 1 M-cycle を使い、その後は CPU と同じ時計で 1 M-cycle に 1 バイトずつ、計 160 バイトを OAM に転送します。転送中の再指定では準備中も旧ページの転送を続けます。
@@ -48,4 +57,4 @@ CLI ── ヘッダー表示 ──► CartridgeHeader / Cartridge
 
 [診断処理](../../src/rom_test.rs)は `Step::serial_start`（開始時の SB）と `Step::serial_bit`（送信線の値）を区別します。転送中に再開始された不完全なバイトは合否に使いません。
 
-起動直後のクロック位相、LCD 再開直後の特殊な走査時間、転送時間の変動、画素描画、2 台の同期は未実装です。[設計比較](../dmg_core_design.md)と[テスト範囲](TESTING.md)を参照してください。
+起動直後のクロック位相、LCD 再開直後の特殊な走査時間、転送時間の変動、ゲームボーイの Window レイヤー、スプライト、2 台の同期は未実装です。[設計比較](../dmg_core_design.md)と[テスト範囲](TESTING.md)を参照してください。

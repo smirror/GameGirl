@@ -12,12 +12,15 @@
 - [x] **Phase 3: Timer IRQ** — タイマーで HALT から復帰し、元の処理を続行する。
 - [x] **Phase 4: LCD timing** — [同梱 ROM のテスト](../tests/lcd_rom.rs)で VBlank 待ち、VRAM の更新、mooneye の成功通知を検証する。
 
+## v1.1 — 最初の画面
+
+- [x] **Phase 5: DMG background** — 背景を 160×144 のバッファに描き、[期待画像](../tests/fixtures/hello-world.pgm)と照合して [SDL2 のウィンドウ](../src/window.rs)に表示する。
+
 <details>
-<summary>コアの先：画面・操作と互換性は別々に進める</summary>
+<summary>その先：操作と互換性は別々に進める</summary>
 
 | 目標 | 実装と確認方法 |
 | --- | --- |
-| 最初の画面 | Hello World の背景を 160×144 のバッファに描き、期待画像と比較してからウィンドウに表示する。 |
 | 操作できる DMG | [OAM DMA](../src/dma.rs) の転送と開始・再開始タイミングは検証済み。Window、スプライトの優先順位と行制限、Joypad と入力割り込みを実装し、ROM-only のソフトで入力に応じた画面変化を確認する。 |
 | CPU の互換性 | MBC1 で [cpu_instrs](../roms/blargg-gb-tests/cpu_instrs/) の全 11 項目と [instr_timing](../roms/blargg-gb-tests/instr_timing/) のシリアル出力を検証済み。STOP、割り込み受付中の競合、実機の起動タイミングは別に検証する。 |
 | 通信・周辺機器 | [接続口の設計比較](../docs/dmg_core_design.md)をもとに、未接続、2 台の通信、プリンタ初期化を同じ本体で試す。カメラや振動は通信ポートではなく Cartridge 側で扱う。 |
@@ -63,3 +66,15 @@ CGB 固有のメモリバンク、パレット、倍速動作は DMG の回帰�
 **Success Criteria**:
 1. [Hello World](../roms/hello-world/hello-world.gb) が [VBlank 待ち](../roms/hello-world/hello-world.asm#L14-L58)を抜け、LCD を止めてタイルとマップを転送し、再開して `Done` に達する。VRAM の `0x9000` と `0x9800` からそれぞれ `0x460`、`0x240` バイトを ROM の転送元と比較する。画面表示はまだ不要。
 2. [mooneye `reg_f.gb`](../roms/mooneye/acceptance/bits/reg_f.gb) が[結果通知](../roms/mooneye/acceptance/bits/reg_f.sym#L78-L92)の `LD B,B` に達し、`B,C,D,E,H,L` が `03,05,08,0D,15,22`（16 進）なら合格。全て `42` なら失敗。終了処理にも LY 待ちがあるため、この段階で実行する。
+
+### Phase 5: DMG background
+
+**Goal**: CPU が書き込んだ VRAM と LCD レジスタから最初の背景画面を再現し、コアと表示先を分離する。
+
+**Depends on**: Phase 4
+
+**Requirements**: [BG-01, BG-02, VIEW-01]
+
+**Success Criteria**:
+1. Hello World が実際に転送した背景を 160×144 の 4 階調で描き、独立して作った期待画像と全画素を照合する。
+2. 同じバッファを整数倍でウィンドウに表示する。既定のテスト・ヘッダー表示・シリアル診断には GUI を要求しない。

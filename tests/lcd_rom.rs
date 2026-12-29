@@ -1,5 +1,5 @@
 use game_girl::cartridge::{load_cartridge_file, Cartridge};
-use game_girl::GameBoy;
+use game_girl::{GameBoy, FRAME_M_CYCLES, SCREEN_HEIGHT, SCREEN_WIDTH};
 use std::path::Path;
 
 fn run_to(gb: &mut GameBoy, name: &str, target: u16, limit: u64) {
@@ -62,6 +62,51 @@ fn hello_world_waits_for_vblank_then_copies_both_vram_regions_with_lcd_off() {
     }
     assert_eq!(gb.step().unwrap().m_cycles, 4);
     assert_eq!(gb.cpu().pc, 0x0190);
+}
+
+fn next_vblank(gb: &mut GameBoy) {
+    let start = gb.m_cycles();
+    while gb.m_cycles() - start < FRAME_M_CYCLES {
+        if gb.step().unwrap().frame_ready {
+            assert_eq!(gb.bus().read8(0xFF44), 144);
+            return;
+        }
+    }
+    panic!(
+        "no VBlank at PC={:04X}, {} M-cycles",
+        gb.cpu().pc,
+        gb.m_cycles()
+    );
+}
+
+#[test]
+fn hello_world_matches_the_reference_image_after_the_blank_restart_frame() {
+    const NAME: &str = "roms/hello-world/hello-world.gb";
+    let mut gb = GameBoy::new(load_cartridge_file(NAME).unwrap());
+    run_to(&mut gb, NAME, 0x0190, 60_000);
+    next_vblank(&mut gb);
+    assert!(gb.frame().iter().flatten().all(|&p| p == 0));
+    let first = gb.m_cycles();
+    next_vblank(&mut gb);
+    assert_eq!(gb.m_cycles() - first, FRAME_M_CYCLES);
+
+    // Independently assembled from Tiles and Tilemap in hello-world.asm,
+    // with the source's identity palette. No emulator output in the oracle.
+    let expected = include_bytes!("fixtures/hello-world.pgm")
+        .strip_prefix(b"P5\n160 144\n255\n")
+        .unwrap();
+    assert_eq!(expected.len(), SCREEN_WIDTH * SCREEN_HEIGHT);
+    for (i, (&shade, &intensity)) in gb.frame().iter().flatten().zip(expected).enumerate() {
+        assert_eq!(
+            255 - 85 * shade,
+            intensity,
+            "pixel ({}, {})",
+            i % SCREEN_WIDTH,
+            i / SCREEN_WIDTH
+        );
+    }
+    assert_eq!(gb.m_cycles() - first, FRAME_M_CYCLES);
+    assert!(!gb.step().unwrap().frame_ready);
 }
 
 // The checked-in mooneye build reports its result at quit@serial_dump, not

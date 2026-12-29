@@ -8,4 +8,12 @@ repository = "https://github.com/smirror/GameGirl"
 readme = "README.md"
 keywords = ["gameboy", "emulator", "rust"]
 
+[features]
+window = ["dep:sdl2"]
+
 [dependencies]
+sdl2 = { version = "0.38", optional = true, default-features = false }
+
+# Homebrew's library directory isn't on the default linker path on Apple Silicon.
+[target.'cfg(target_os = "macos")'.dependencies]
+sdl2 = { version = "0.38", optional = true, default-features = false, features = ["use-pkgconfig"] }

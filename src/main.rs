@@ -1,4 +1,6 @@
 mod rom_test;
+#[cfg(feature = "window")]
+mod window;
 
 use std::env;
 use std::path::Path;
@@ -7,24 +9,46 @@ use std::process::ExitCode;
 use game_girl::cartridge::{load_cartridge_file, Cartridge, CartridgeHeader};
 use game_girl::GameBoy;
 
+enum Mode {
+    Inspect,
+    Test(u64),
+    Window(Option<u64>),
+}
+
 fn main() -> ExitCode {
     let mut args = env::args();
     let program = args.next().unwrap_or_else(|| "game_girl".to_string());
 
     let args: Vec<_> = args.collect();
-    let (file_path, limit) = match args.as_slice() {
-        [path] if path != "--test-rom" => (path, None),
-        [mode, path] if mode == "--test-rom" => (path, Some(1_000_000)),
-        [mode, path, count] if mode == "--test-rom" => {
-            let Some(limit) = count.parse::<u64>().ok().filter(|&n| n > 0) else {
-                eprintln!("M-cycle limit must be a positive integer");
-                return ExitCode::FAILURE;
+    let (file_path, mode) = match args.as_slice() {
+        [path] if !matches!(path.as_str(), "--test-rom" | "--window") => (path, Mode::Inspect),
+        [flag, path, rest @ ..]
+            if matches!(flag.as_str(), "--test-rom" | "--window") && rest.len() <= 1 =>
+        {
+            let limit = match rest.first().map(|count| count.parse::<u64>()) {
+                None => None,
+                Some(Ok(n)) if n > 0 => Some(n),
+                _ => {
+                    let unit = if flag == "--window" {
+                        "Frame"
+                    } else {
+                        "M-cycle"
+                    };
+                    eprintln!("{unit} limit must be a positive integer");
+                    return ExitCode::FAILURE;
+                }
             };
-            (path, Some(limit))
+            let mode = if flag == "--window" {
+                Mode::Window(limit)
+            } else {
+                Mode::Test(limit.unwrap_or(1_000_000))
+            };
+            (path, mode)
         }
         _ => {
             eprintln!("Usage: {program} <rom.gb|rom.gbc>");
             eprintln!("       {program} --test-rom <rom.gb> [max-m-cycles]");
+            eprintln!("       {program} --window <rom.gb> [max-frames] (feature: window)");
             return ExitCode::FAILURE;
         }
     };
@@ -34,10 +58,31 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    if let Some(limit) = limit {
-        return run_test_rom(file_path, limit);
+    match mode {
+        Mode::Inspect => inspect(file_path),
+        Mode::Test(limit) => run_test_rom(file_path, limit),
+        Mode::Window(limit) => match run_window(file_path, limit) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        },
     }
+}
 
+#[cfg(feature = "window")]
+fn run_window(path: &str, limit: Option<u64>) -> Result<(), String> {
+    let cartridge = load_cartridge_file(path).map_err(|error| error.to_string())?;
+    window::run(&mut GameBoy::new(cartridge), limit)
+}
+
+#[cfg(not(feature = "window"))]
+fn run_window(_path: &str, _limit: Option<u64>) -> Result<(), String> {
+    Err("Window support is disabled. Run: cargo run --release --features window -- --window <rom.gb>".into())
+}
+
+fn inspect(file_path: &str) -> ExitCode {
     let bytes = match std::fs::read(file_path) {
         Ok(bytes) => {
             println!("Loaded ROM: {} bytes", bytes.len());

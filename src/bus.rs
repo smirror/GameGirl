@@ -1,6 +1,6 @@
 use crate::cartridge::Cartridge;
 use crate::dma::OamDma;
-use crate::ppu::Ppu;
+use crate::ppu::{Frame, Ppu, VBLANK};
 use crate::serial::Serial;
 use crate::timer::Timer;
 
@@ -22,6 +22,7 @@ pub struct Bus {
     timer: Timer,
     serial: Serial,
     pub(crate) m_cycles: u64,
+    pub(crate) frame_ready: bool,
     pub(crate) serial_start: Option<u8>,
     pub(crate) serial_bit: Option<bool>,
 }
@@ -41,9 +42,14 @@ impl Bus {
             timer: Timer::after_boot(),
             serial: Serial::default(),
             m_cycles: 0,
+            frame_ready: false,
             serial_start: None,
             serial_bit: None,
         }
+    }
+
+    pub(crate) fn frame(&self) -> &Frame {
+        self.ppu.frame()
     }
 
     pub(crate) fn pending_interrupts(&self) -> u8 {
@@ -76,7 +82,10 @@ impl Bus {
 
     fn advance(&mut self, tac_write: Option<u8>) {
         self.m_cycles = self.m_cycles.wrapping_add(1);
-        self.interrupt_flags |= self.ppu.tick();
+        let lcd_requests = self.ppu.tick();
+        self.interrupt_flags |= lcd_requests;
+        // Latch the edge across the whole CPU step, independently of IE and IF.
+        self.frame_ready |= lcd_requests & VBLANK != 0;
         self.dma_bus = self.dma.tick().map(|source| {
             let byte = self.read_mapped(source);
             self.ppu.dma_write(source as u8, byte);
@@ -119,9 +128,7 @@ impl Bus {
             0xA000..=0xBFFF => self.cartridge.read_ram(addr),
             0xC000..=0xDFFF => self.wram[wram_index(addr)],
             0xE000..=0xFDFF => self.wram[echo_wram_index(addr)],
-            0x8000..=0x9FFF | 0xFE00..=0xFE9F | 0xFF40 | 0xFF41 | 0xFF44 | 0xFF45 => {
-                self.ppu.read(addr)
-            }
+            0x8000..=0x9FFF | 0xFE00..=0xFE9F | 0xFF40..=0xFF45 | 0xFF47 => self.ppu.read(addr),
             0xFEA0..=0xFEFF => 0xFF,
             0xFF01 => self.serial.data(),
             0xFF02 => self.serial.control(),
@@ -144,7 +151,7 @@ impl Bus {
             0xA000..=0xBFFF => self.cartridge.write_ram(addr, value),
             0xC000..=0xDFFF => self.wram[wram_index(addr)] = value,
             0xE000..=0xFDFF => self.wram[echo_wram_index(addr)] = value,
-            0x8000..=0x9FFF | 0xFE00..=0xFE9F | 0xFF40 | 0xFF41 | 0xFF44 | 0xFF45 => {
+            0x8000..=0x9FFF | 0xFE00..=0xFE9F | 0xFF40..=0xFF45 | 0xFF47 => {
                 self.interrupt_flags |= self.ppu.write(addr, value);
             }
             0xFEA0..=0xFEFF => {}

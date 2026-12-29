@@ -8,3 +8,4 @@ mod serial;
 mod timer;
 
 pub use gameboy::{GameBoy, Step};
+pub use ppu::{Frame, FRAME_M_CYCLES, SCREEN_HEIGHT, SCREEN_WIDTH};

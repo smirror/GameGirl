@@ -19,11 +19,22 @@ Run `cargo run -- --test-rom roms/serial/pass.gb 6000` to execute the [post-boot
 
 ## Headless LCD and CPU checks
 
-`cargo test --test lcd_rom` checks both complete VRAM transfers in Hello World, not rendered pixels. For each selected mooneye ROM it finds `quit@serial_dump` in the corresponding `.sym`, executes `LD B,B`, and verifies BC, DE and HL. A deliberately changed input to `bits/reg_f` must produce the failure signature. Host-side budgets are measured in M-cycles, not wall time. The [independent instruction comparison](ja/TESTING.md) used a flat memory bus, not hardware.
+`cargo test --test lcd_rom` checks both complete VRAM transfers in Hello World and compares every background pixel after the blank restart frame. For each selected mooneye ROM it finds `quit@serial_dump` in the corresponding `.sym`, executes `LD B,B`, and verifies BC, DE and HL. A deliberately changed input to `bits/reg_f` must produce the failure signature. Host-side budgets are measured in M-cycles, not wall time. The [independent instruction comparison](ja/TESTING.md) used a flat memory bus, not hardware.
 
 The 75 mooneye ROMs include `bits/reg_f`, 13 timer cases, 13 CPU/interrupt cases, 6 OAM DMA cases, 14 instruction bus timing cases and 28 mapper tests. The instruction timing tests use the point at which DMA releases OAM to distinguish neighboring CPU cycles. The mapper tests have a separate 7,000,000 M-cycle limit for register sweeps.
 
 `cargo test --release blargg` compares the full serial transcript of the combined `cpu_instrs` (11 subtests) and `instr_timing` MBC1 ROMs. This is separate from the CLI's five-byte diagnostic protocol.
+
+## Frame and window checks
+
+The [reference image](../tests/fixtures/hello-world.pgm) was assembled independently from the `Tiles` and `Tilemap` data in [hello-world.asm](../roms/hello-world/hello-world.asm#L64-L158), not from a GameGirl frame. Decode each tile's eight pairs of bytes MSB first (second byte supplies the high bit). With BGP=`E4`, map colors 0–3 to gray values 255, 170, 85, 0. Join the first 20 tiles of each 32-tile map row for 18 rows. The result is a binary P5 image, 160×144, max value 255.
+
+```sh
+cargo test --test lcd_rom hello_world
+cargo test --features window window
+```
+
+Only the second command needs SDL2. It checks all 640×576 RGB pixels using a software surface and runs the CLI for five periods using SDL's dummy driver. It does not need a desktop. For a visible window, see [configuration](CONFIGURATION.md).
 
 ## Running Tests
 

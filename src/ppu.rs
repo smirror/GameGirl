@@ -1,10 +1,20 @@
-//! Headless DMG LCD timing. No pixel FIFO yet: use the minimum 172-dot
-//! transfer time, without scroll, window or sprite penalties.
+//! DMG LCD timing and scanline background rendering. No pixel FIFO yet:
+//! mode 3 takes a fixed 172 dots, without scroll, window or sprite penalties.
 
-const VBLANK: u8 = 1 << 0;
+mod background;
+
+pub const SCREEN_WIDTH: usize = 160;
+pub const SCREEN_HEIGHT: usize = 144;
+/// Row-major LCD shades, from 0 (lightest) to 3 (darkest), after BGP mapping.
+pub type Frame = [[u8; SCREEN_WIDTH]; SCREEN_HEIGHT];
+/// Duration of a normal LCD frame, in DMG machine cycles.
+pub const FRAME_M_CYCLES: u64 = DOTS_PER_LINE as u64 * LINES_PER_FRAME as u64 / 4;
+
+pub(crate) const VBLANK: u8 = 1 << 0;
 const STAT: u8 = 1 << 1;
 const DOTS_PER_LINE: u16 = 456;
-const VISIBLE_LINES: u8 = 144;
+const VISIBLE_LINES: u8 = SCREEN_HEIGHT as u8;
+const HBLANK_START: u16 = 80 + 172;
 const LINES_PER_FRAME: u8 = 154;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -19,6 +29,12 @@ pub(crate) struct Ppu {
     vram: [u8; 0x2000],
     oam: [u8; 0xA0],
     lcdc: u8,
+    scy: u8,
+    scx: u8,
+    bgp: u8,
+    drawing: Box<Frame>,
+    displayed: Box<Frame>,
+    blank_first_frame: bool,
     stat_enable: u8,
     stat_line: bool,
     lyc: u8,
@@ -32,12 +48,22 @@ impl Ppu {
             vram: [0; 0x2000],
             oam: [0; 0xA0],
             lcdc: 0x91,
+            scy: 0,
+            scx: 0,
+            bgp: 0xFC,
+            drawing: Box::new([[0; SCREEN_WIDTH]; SCREEN_HEIGHT]),
+            displayed: Box::new([[0; SCREEN_WIDTH]; SCREEN_HEIGHT]),
+            blank_first_frame: false,
             stat_enable: 0,
             stat_line: false,
             lyc: 0,
             line: 0,
             dot: 0,
         }
+    }
+
+    pub(crate) fn frame(&self) -> &Frame {
+        &self.displayed
     }
 
     fn enabled(&self) -> bool {
@@ -60,7 +86,7 @@ impl Ppu {
             Mode::VBlank
         } else if self.dot < 80 {
             Mode::OamScan
-        } else if self.dot < 80 + 172 {
+        } else if self.dot < HBLANK_START {
             Mode::Transfer
         } else {
             Mode::HBlank
@@ -94,10 +120,18 @@ impl Ppu {
         }
         let mut requests = 0;
         self.dot += 4;
+        if self.dot == HBLANK_START && self.line < VISIBLE_LINES && !self.blank_first_frame {
+            self.draw_background_line();
+        }
         if self.dot == DOTS_PER_LINE {
             self.dot = 0;
             self.line = (self.line + 1) % LINES_PER_FRAME;
             if self.line == VISIBLE_LINES {
+                if self.blank_first_frame {
+                    self.blank_first_frame = false;
+                } else {
+                    std::mem::swap(&mut self.displayed, &mut self.drawing);
+                }
                 requests |= VBLANK;
             }
         }
@@ -114,8 +148,11 @@ impl Ppu {
             0xFF41 => {
                 0x80 | self.stat_enable | (u8::from(self.ly() == self.lyc) << 2) | self.mode() as u8
             }
+            0xFF42 => self.scy,
+            0xFF43 => self.scx,
             0xFF44 => self.ly(),
             0xFF45 => self.lyc,
+            0xFF47 => self.bgp,
             _ => 0xFF,
         }
     }
@@ -140,14 +177,20 @@ impl Ppu {
                 return 0;
             }
             0xFF40 => {
-                self.lcdc = value;
-                if !self.enabled() {
+                if self.enabled() && value & 0x80 == 0 {
                     self.dot = 0;
                     self.line = 0;
+                    self.displayed.fill([0; SCREEN_WIDTH]);
+                    // DMG keeps the display blank for the first scan after restart.
+                    self.blank_first_frame = true;
                 }
+                self.lcdc = value;
             }
             0xFF41 => self.stat_enable = value & 0x78,
+            0xFF42 => self.scy = value,
+            0xFF43 => self.scx = value,
             0xFF45 => self.lyc = value,
+            0xFF47 => self.bgp = value,
             _ => return 0, // Blocked memory access or read-only LY.
         }
         self.update_stat()

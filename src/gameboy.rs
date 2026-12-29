@@ -1,6 +1,7 @@
 use crate::bus::Bus;
 use crate::cartridge::Cartridge;
 use crate::cpu::{Cpu, UnsupportedOpcode};
+use crate::ppu::Frame;
 
 /// A headless DMG machine. Host I/O and ROM-specific stop conditions live outside it.
 pub struct GameBoy {
@@ -12,6 +13,8 @@ pub struct GameBoy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Step {
     pub m_cycles: u64,
+    /// Entered VBlank during this step, even if the first frame is blank.
+    pub frame_ready: bool,
     /// SB when an internal-clock transfer was requested, not proof of completion.
     pub serial_start: Option<u8>,
     /// Outgoing bit at the clock edge. A DMG bit period exceeds any instruction.
@@ -35,6 +38,12 @@ impl GameBoy {
         &self.bus
     }
 
+    /// Last complete LCD frame. Reading it never advances the machine.
+    /// The display goes white immediately when the ROM disables the LCD.
+    pub fn frame(&self) -> &Frame {
+        self.bus.frame()
+    }
+
     pub fn m_cycles(&self) -> u64 {
         self.bus.m_cycles
     }
@@ -46,6 +55,7 @@ impl GameBoy {
         self.cpu.step(&mut self.bus)?;
         Ok(Step {
             m_cycles: self.m_cycles().wrapping_sub(before),
+            frame_ready: std::mem::take(&mut self.bus.frame_ready),
             serial_start: self.bus.serial_start.take(),
             serial_bit: self.bus.serial_bit.take(),
         })

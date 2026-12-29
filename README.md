@@ -1,10 +1,22 @@
 # GameGirl
 
-Rust で作る初代 Game Boy（DMG）エミュレータです。ROM-only・MBC1・MBC2・MBC5（振動なし）のプログラムを画面なしで実行し、シリアル通信、タイマー割り込み、LCD の進行と VRAM の内容を検証できます。画面描画・ゲーム操作にはまだ対応していません。
+Rust で作る初代 Game Boy（DMG）エミュレータです。ROM-only・MBC1・MBC2・MBC5（振動なし）に対応し、背景を 160×144 の 4 階調で描画します。ゲームボーイの Window レイヤー、スプライト、ゲーム操作、音声はまだ未対応です。
 
-## 試す
+## Hello World を表示する
 
-Rust と Cargo を用意し、リポジトリのルートで実行します。
+Rust と Cargo に加えて、ウィンドウ表示には SDL2 が必要です。macOS では Homebrew の `sdl2` と `pkg-config`、Debian / Ubuntu では `libsdl2-dev` を用意します。
+
+```sh
+cargo run --release --features window -- --window roms/hello-world/hello-world.gb
+```
+
+![Hello World の背景を SDL2 で 4 倍表示した結果](docs/images/hello-world.png)
+
+Esc キーまたはウィンドウを閉じると終了します。ROM パスの後に `180` を付けると約 3 秒で自動終了します。表示例は実行した ROM の出力で、画像ファイルを読み込んで表示しているわけではありません。
+
+## 画面なしで試す
+
+以下は SDL2 不要です。リポジトリのルートで実行します。
 
 ```sh
 cargo run -- roms/hello-world/hello-world.gb          # ヘッダー表示のみ
@@ -15,7 +27,7 @@ cargo test --release blargg                           # CPU 命令・タイミ�
 cargo test
 ```
 
-[ROM 統合テスト](tests/lcd_rom.rs)では Hello World が VBlank を待って転送するタイルとマップを全バイト照合します。mooneye は ROM ごとの結果通知位置でレジスタを確認します。blargg の `cpu_instrs` と `instr_timing` は送信内容を照合します。カートリッジ RAM は実行中のみ保持し、セーブの永続化には未対応です。
+[ROM 統合テスト](tests/lcd_rom.rs)では Hello World が転送するタイルとマップに加え、背景の全 23,040 画素を[期待画像](tests/fixtures/hello-world.pgm)と照合します。mooneye は ROM ごとの結果通知位置でレジスタを確認します。blargg の `cpu_instrs` と `instr_timing` は送信内容を照合します。カートリッジ RAM は実行中のみ保持し、セーブの永続化には未対応です。
 
 `--test-rom <ROM> [上限M-cycle数]` は、送信が完了した先頭 5 バイトが `PASS\n` のときだけ成功します。`FAIL\n`、想定外の信号、未実装命令、時間切れは PC と経過時間を表示して失敗します。上限は既定で 1,000,000 M-cycles、判定は命令境界です。既存のすべてのテスト ROM に共通する合否判定ではありません。
 

@@ -16,7 +16,7 @@ No application environment variables are read by `src/main.rs`, `src/cartridge.r
 | File | Format | Purpose |
 |------|--------|---------|
 | `Cargo.toml` | TOML | Defines the Rust package name, version, edition, license metadata, repository, readme, keywords, and dependencies. |
-| `Cargo.lock` | TOML-like Cargo lockfile | Records the resolved dependency graph. The current dependency graph has no third-party Rust crates. |
+| `Cargo.lock` | TOML-like Cargo lockfile | Pins the resolved dependencies, including the optional SDL2 frontend. |
 | `.editorconfig` | EditorConfig | Sets UTF-8, LF endings, final newlines, four-space indentation by default, two-space YAML indentation, and Markdown trailing-space behavior. |
 | `renovate.json` | JSON | Configures Renovate. |
 | `.github/labeler.yml` | YAML | Maps changed files to repository labels. |
@@ -36,8 +36,22 @@ edition = "2021"
 license = "MIT"
 description = "A GameBoy emulator written in Rust"
 
+[features]
+window = ["dep:sdl2"]
+
 [dependencies]
+sdl2 = { version = "0.38", optional = true, default-features = false }
 ```
+
+## Desktop window
+
+Only the `window` feature links SDL2. Install SDL2 development files first (Homebrew `sdl2` and `pkg-config` on macOS, `libsdl2-dev` on Debian/Ubuntu). On macOS Cargo uses pkg-config to locate the library.
+
+```sh
+cargo run --release --features window -- --window roms/hello-world/hello-world.gb
+```
+
+Escape or closing the window exits. An optional positive `[max-frames]` after the path bounds the run by frame periods (17,556 M-cycles each), even if the LCD is off. This is not a ROM pass/fail detector.
 
 ## Required vs Optional Settings
 
@@ -58,7 +72,7 @@ Pass a ROM path to inspect its header, or `--test-rom <path> [max-m-cycles]` to 
 | Area | Default | Location |
 |------|---------|----------|
 | Cargo edition | Rust 2021 | `Cargo.toml` |
-| Runtime dependencies | No third-party Rust dependencies | `Cargo.toml` |
+| Runtime dependencies | Standard library by default; SDL2 with `--features window` | `Cargo.toml` |
 | Bus WRAM | Zero-filled `[u8; 0x2000]` | `src/bus.rs` |
 | Bus OAM | Zero-filled `[u8; 0xA0]` | `src/bus.rs` |
 | Bus I/O registers | Zero-filled `[u8; 0x80]` | `src/bus.rs` |

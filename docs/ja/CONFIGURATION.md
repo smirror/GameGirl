@@ -16,7 +16,7 @@ GameGirl には、現時点で複雑な実行時設定はありません。主�
 | ファイル | 形式 | 用途 |
 |----------|------|------|
 | `Cargo.toml` | TOML | package 名、version、edition、license、repository、readme、keywords、dependencies を定義します。 |
-| `Cargo.lock` | Cargo lockfile | 依存グラフを記録します。現在、外部 Rust crate はありません。 |
+| `Cargo.lock` | Cargo lockfile | 任意の SDL2 表示機能を含む依存バージョンを固定します。 |
 | `.editorconfig` | EditorConfig | UTF-8、LF、最終改行、基本 4 spaces、YAML 2 spaces、Markdown の trailing spaces 設定を定義します。 |
 | `renovate.json` | JSON | Renovate 設定です。 |
 | `.github/labeler.yml` | YAML | 変更ファイルに応じた GitHub label を定義します。 |
@@ -36,8 +36,22 @@ edition = "2021"
 license = "MIT"
 description = "A GameBoy emulator written in Rust"
 
+[features]
+window = ["dep:sdl2"]
+
 [dependencies]
+sdl2 = { version = "0.38", optional = true, default-features = false }
 ```
+
+## ウィンドウ表示
+
+`window` 機能を使う場合だけ SDL2 が必要です。macOS は Homebrew の `sdl2` と `pkg-config`、Debian / Ubuntu は `libsdl2-dev` を用意します。macOS のビルドでは pkg-config でライブラリを探します。
+
+```sh
+cargo run --release --features window -- --window roms/hello-world/hello-world.gb
+```
+
+Esc キーかウィンドウを閉じる操作で終了します。ROM パスの後に正の整数で `[上限フレーム数]` を指定すると、LCD 停止中も 17,556 M-cycles を 1 フレーム分として数え、その期間で自動終了します。合否の判定はしません。
 
 ## 必須設定と任意設定
 
@@ -58,7 +72,7 @@ ROM パスだけならヘッダーを表示します。`--test-rom <path> [max-m
 | 項目 | デフォルト | 場所 |
 |------|------------|------|
 | Cargo edition | Rust 2021 | `Cargo.toml` |
-| Runtime dependencies | 外部 Rust dependency なし | `Cargo.toml` |
+| Runtime dependencies | 既定は標準ライブラリのみ。`--features window` のときだけ SDL2 | `Cargo.toml` |
 | Bus WRAM | zero-filled `[u8; 0x2000]` | `src/bus.rs` |
 | Bus OAM | zero-filled `[u8; 0xA0]` | `src/bus.rs` |
 | Bus I/O registers | zero-filled `[u8; 0x80]` | `src/bus.rs` |

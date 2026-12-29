@@ -7,6 +7,43 @@ fn cli_path() -> &'static str {
     env!("CARGO_BIN_EXE_game_girl")
 }
 
+#[test]
+fn window_rejects_invalid_frame_limits_before_opening_a_display() {
+    for count in ["0", "-1", "abc"] {
+        let output = Command::new(cli_path())
+            .args(["--window", "roms/hello-world/hello-world.gb", count])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr)
+            .contains("Frame limit must be a positive integer"));
+    }
+}
+
+#[cfg(not(feature = "window"))]
+#[test]
+fn headless_build_explains_how_to_enable_the_window() {
+    let output = Command::new(cli_path())
+        .args(["--window", "roms/hello-world/hello-world.gb", "5"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--features window"));
+}
+
+#[cfg(feature = "window")]
+#[test]
+fn window_cli_presents_hello_world_then_exits_at_the_limit() {
+    let output = Command::new(cli_path())
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .env("SDL_VIDEODRIVER", "dummy")
+        .env("SDL_RENDER_DRIVER", "software")
+        .args(["--window", "roms/hello-world/hello-world.gb", "5"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
 fn temp_path(file_name: &str) -> PathBuf {
     let suffix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
