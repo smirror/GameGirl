@@ -55,6 +55,10 @@ Try `roms/joypad/joypad.gb` instead of Hello World for a button display. Arrows 
 
 Escape or closing the window exits. An optional positive `[max-frames]` after the path bounds the run by frame periods (17,556 M-cycles each), even if the LCD is off. This is not a ROM pass/fail detector.
 
+`--window --audio <rom.gb> [max-frames]` opens the default SDL audio device at 48 kHz stereo. Without `--audio` no audio output device is required. The emulated sound registers work in both modes.
+
+Only window mode loads and saves battery-backed cartridges. A successful exit commits `<rom-path>.ggsav` next to the ROM. This is a versioned GameGirl file, not raw `.sav`. Missing saves start fresh. Corrupt, mismatched or concurrently modified files are not silently replaced. Keep the folder writable and preserve any `.ggsav.tmp` after an interrupted write for recovery.
+
 ## Required vs Optional Settings
 
 Pass a ROM path to inspect its header, or `--test-rom <path> [max-m-cycles]` to [run a serial diagnostic](TESTING.md). The optional budget must be a positive integer and defaults to 1,000,000 M-cycles.
@@ -65,7 +69,7 @@ Pass a ROM path to inspect its header, or `--test-rom <path> [max-m-cycles]` to 
 | ROM path extension | Yes | Extension must be `.gb` or `.gbc`, case-insensitive. | Prints `File must be a .gb or .gbc file` and exits with failure. |
 | ROM file readability | Yes | `std::fs::read` must successfully read the file. | Returns a `CartridgeError::Io` message. |
 | ROM header length | Yes | ROM must be at least `MIN_CARTRIDGE_HEADER_LEN` bytes. | Returns a `CartridgeError::TooShort` message. |
-| Cartridge type | Yes | `0x00` ROM-only, `0x01–03` MBC1, `0x05–06` MBC2, `0x19–1B` MBC5 without rumble. | Other type codes return `CartridgeError::UnsupportedCartridgeType`. |
+| Cartridge type | Yes | `0x00` ROM-only, `0x01–03` MBC1, `0x05–06` MBC2, `0x0F–13` MBC3, `0x19–1E` MBC5, `0xFC` Camera. | Other type codes return `CartridgeError::UnsupportedCartridgeType`. |
 | ROM size code | Yes | Codes `0x00` through `0x08` are supported. | Other codes return `CartridgeError::UnsupportedRomSize`. |
 | RAM size code | Yes | Codes `0x00` through `0x05` are supported. | Other codes return `CartridgeError::UnsupportedRamSize`. |
 

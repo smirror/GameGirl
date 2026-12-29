@@ -53,6 +53,10 @@ cargo run --release --features window -- --window roms/hello-world/hello-world.g
 
 ROM を `roms/joypad/joypad.gb` に替えるとボタンの反応を確認できます。矢印キーが十字キー、Z / X が A / B、Backspace が SELECT、Enter が START です。フォーカスを外すと全ボタンを解放します。
 
+`--window --audio <rom.gb> [上限フレーム数]` で既定の音声デバイスへ 48 kHz ステレオで出力します。`--audio` を省略しても音声レジスタは動作します。
+
+バッテリー付き ROM はウィンドウ起動時に `<ROMパス>.ggsav` を読み、正常終了時に同じ場所へ保存します。専用形式で `.sav` とは別です。ファイルがない場合は新規に開始し、破損・別 ROM・読み込み後の変更を検出した場合は上書きしません。書き込み可能な場所で実行し、中断時に残った `.ggsav.tmp` は復旧用に保全してください。
+
 Esc キーかウィンドウを閉じる操作で終了します。ROM パスの後に正の整数で `[上限フレーム数]` を指定すると、LCD 停止中も 17,556 M-cycles を 1 フレーム分として数え、その期間で自動終了します。合否の判定はしません。
 
 ## 必須設定と任意設定
@@ -65,7 +69,7 @@ ROM パスだけならヘッダーを表示します。`--test-rom <path> [max-m
 | ROM 拡張子 | はい | `.gb` または `.gbc`。大文字小文字は区別しません。 | `File must be a .gb or .gbc file` を表示して失敗終了します。 |
 | ROM ファイル読み込み | はい | `std::fs::read` で読めること。 | 読み込み失敗を表示して失敗終了します。 |
 | ROM ヘッダー長 | はい | 少なくとも `MIN_CARTRIDGE_HEADER_LEN` bytes あること。 | `CartridgeError::TooShort` を表示します。 |
-| カートリッジ種別 | はい | `0x00` ROM-only、`0x01–03` MBC1、`0x05–06` MBC2、`0x19–1B` 振動なしの MBC5。 | その他は `CartridgeError::UnsupportedCartridgeType` を返します。 |
+| カートリッジ種別 | はい | `0x00` ROM-only、`0x01–03` MBC1、`0x05–06` MBC2、`0x0F–13` MBC3、`0x19–1E` MBC5、`0xFC` カメラ。 | その他は `CartridgeError::UnsupportedCartridgeType` を返します。 |
 | ROM サイズコード | はい | `0x00` から `0x08` をサポートします。 | その他は `CartridgeError::UnsupportedRomSize` を返します。 |
 | RAM サイズコード | はい | `0x00` から `0x05` をサポートします。 | その他は `CartridgeError::UnsupportedRamSize` を返します。 |
 

@@ -42,6 +42,15 @@ Only the second command needs SDL2. It checks all 640×576 RGB pixels using a so
 
 `cargo test --features window keyboard_events` injects SDL events, including repeat and focus loss, into the same frontend handler without a desktop. This does not test physical keys or OS focus delivery.
 
+## DMG compatibility and peripherals
+
+- `cargo test --test lcd_rom` runs the mooneye result checks, including eight PPU cases, DMG ABC boot registers, divider phase and interrupt cancellation. `cargo test --test cpu_dmg` checks STOP and button wake. `cargo test --release blargg` checks both CPU suites.
+- `cargo test --test save` starts fresh processes for eight battery board codes and checks offline time, corruption and stale writers. `cargo test --features window --test cli window_audio` runs the real CLI twice with dummy SDL drivers and checks the saved counter, error handling and raw save preservation.
+- `cargo test --test cartridge_devices` exercises MBC3 day carry, MBC5 motor state and a fixed camera frame. [Link diagnostics](../tests/link.rs) exercise two actual cores: `cargo test --test link` checks disconnected input, both directions and completion interrupts, and printer INIT (`81 00`) including recovery from a checksum error.
+- `cargo test --lib apu::` checks channel logic, stereo mixing and silence. `cargo test --release --test dmg_sound -- --nocapture` requires all 12 singles to present the `DE B0 61` signature, transition from running (`80`) to success (`00`) and report `Passed` in RAM.
+
+These checks do not require physical output. The separate [CoreAudio check and pulse fixture recipe](ja/TESTING.md#実デバイスの出力確認) used dummy video, a real 48 kHz stereo audio queue and six periods of a quiet synthetic pulse. Queue drain and normal exit verify playback submission, not acoustic quality.
+
 ## Running Tests
 
 Run everything:

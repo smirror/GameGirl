@@ -1,6 +1,6 @@
 # GameGirl
 
-Rust で作る初代 Game Boy（DMG）エミュレータです。ROM-only・MBC1・MBC2・MBC5（振動なし）に対応し、背景・Window レイヤー・スプライトを 160×144 の 4 階調で描画します。キーボードで 8 ボタンを操作できます。音声は未対応です。
+Rust で作る初代 Game Boy（DMG）エミュレータです。ROM-only・MBC1・MBC2・MBC3・MBC5 とカメラのカートリッジに対応します。背景・Window・スプライトを 160×144 の 4 階調で描画し、8 ボタンの入力とステレオ音声を扱います。
 
 ## Hello World を表示する
 
@@ -26,6 +26,18 @@ cargo run --release --features window -- --window roms/joypad/joypad.gb
 
 [診断 ROM](roms/joypad/joypad.asm) が VBlank ごとに JOYP を読み、スプライトのパレットを切り替えます。下段の SELECT / START は DMG の Window レイヤーに表示します。ビルド済みの ROM を同梱しているため、実行にアセンブラは不要です。
 
+## 音声とセーブ
+
+音声を出すには、音のある ROM で `--window` の直後に `--audio` を付けます。音声デバイスを使わない場合は省略できます。Hello World と入力診断 ROM は無音です。
+
+```sh
+cargo run --release --features window -- --window --audio path/to/game.gb
+```
+
+バッテリー付き ROM は、ウィンドウ起動時に ROM と同じ場所の `game.gb.ggsav` を読み、正常終了時に保存します。書き込み可能な場所で実行し、Esc またはウィンドウを閉じて終了してください。破損や別 ROM のデータを検出した場合は上書きせず停止します。他のエミュレータの `.sav` は読み書きしません。ヘッダー表示と `--test-rom` ではセーブを行いません。
+
+[MBC3 の時計・通信・周辺機器・音声の検証手順](docs/ja/TESTING.md#dmg-の互換性と周辺機器)も参照してください。2 台の接続、プリンタ初期化、固定画像でのカメラ入力、振動信号の取得はライブラリ API です。実カメラの撮影・印刷・モーターの駆動は行いません。
+
 ## 画面なしで試す
 
 以下は SDL2 不要です。リポジトリのルートで実行します。
@@ -40,7 +52,7 @@ cargo test --release blargg                           # CPU 命令・タイミ�
 cargo test
 ```
 
-[ROM 統合テスト](tests/lcd_rom.rs)では Hello World が転送するタイルとマップに加え、背景の全 23,040 画素を[期待画像](tests/fixtures/hello-world.pgm)と照合します。mooneye は ROM ごとの結果通知位置でレジスタを確認します。blargg の `cpu_instrs` と `instr_timing` は送信内容を照合します。カートリッジ RAM は実行中のみ保持し、セーブの永続化には未対応です。
+[ROM 統合テスト](tests/lcd_rom.rs)では Hello World が転送するタイルとマップに加え、背景の全 23,040 画素を[期待画像](tests/fixtures/hello-world.pgm)と照合します。mooneye は ROM ごとの結果通知位置でレジスタを確認します。blargg の `cpu_instrs` と `instr_timing` は送信内容を照合します。`cargo test --release --test dmg_sound` は音声デバイスなしで APU の診断 ROM 全 12 本を実行します。
 
 `--test-rom <ROM> [上限M-cycle数]` は、送信が完了した先頭 5 バイトが `PASS\n` のときだけ成功します。`FAIL\n`、想定外の信号、未実装命令、時間切れは PC と経過時間を表示して失敗します。上限は既定で 1,000,000 M-cycles、判定は命令境界です。既存のすべてのテスト ROM に共通する合否判定ではありません。
 

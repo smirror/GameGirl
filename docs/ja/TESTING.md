@@ -79,6 +79,29 @@ cargo test --features window window
 
 `cargo test --features window keyboard_events` では SDL のイベントを表示側の処理に直接渡し、キーリピートとフォーカス喪失も検証します。物理キーや OS のイベント配送は対象外です。
 
+## DMG の互換性と周辺機器
+
+リポジトリ直下で実行します。ROM を読み込めたことと、合格信号を受け取ったことは区別します。
+
+| 対象 | コマンドと判定 |
+| --- | --- |
+| LCD 転送 | `cargo test --test lcd_rom mooneye_ppu`。SCX、OBJ、STAT、OAM の 8 本を終了位置のレジスタで判定します。`cargo test --lib ppu::` は Window を含むドット境界を検査します。 |
+| セーブ | `cargo test --test save`。別プロセスで 8 種の基板の書き込みと復元を行い、破損、別 ROM、競合も検査します。`cargo test --features window --test cli window_audio` はダミーの映像・音声で CLI を 2 回起動し、保存カウンタの増加と `.sav` の保護を検査します。 |
+| CPU | `cargo test --test cpu_dmg` で STOP 復帰を、`cargo test --test lcd_rom` で `boot_regs-dmgABC`・`boot_div-dmgABCmgb`・`interrupts/ie_push` を、`cargo test --release blargg` で既存の命令とタイミングを検査します。 |
+| 通信 | `cargo test --test link`。未接続時は `FF`、2 台で送信値の交換と双方の IF.3、プリンタ INIT で `81 00`、チェックサムエラー後の復帰を確認します。接続方法は [ROM 診断](../../tests/link.rs)を参照してください。 |
+| カートリッジ | `cargo test --test cartridge_devices`。MBC3 の日付桁上げ、MBC5 の振動信号とバンク、カメラの固定入力から全 1,792 行分のタイルデータを照合します。実カメラやモーターは使用しません。 |
+| 音声 | `cargo test --lib apu::` と `cargo test --release --test dmg_sound -- --nocapture`。全 12 本で RAM の署名 `DE B0 61`、実行中 `80` から終了 `00` への遷移、`Passed` をすべて要求します。これだけではホストの再生確認にはなりません。 |
+
+### 実デバイスの出力確認
+
+macOS では `SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software SDL_AUDIODRIVER=coreaudio cargo run --release --features window -- --window --audio pulse.gb 6` を使用しました。`pulse.gb` は確認用の一時 ROM です。再現するには空の 32 KiB ROM の `0100` から、次の各 `(レジスタ下位, 値)` を `3E 値 E0 下位` で書き、最後に `18 FE` で待機します。音量は小さく設定してください。
+
+```text
+(26,00) (26,80) (24,00) (25,22) (16,80) (17,10) (18,E0) (19,86)
+```
+
+同じ信号をコアから取り出すと 6 期間で左右同一の 4,821 フレーム、ピーク 64/32768 でした。映像だけをダミーにして CoreAudio（48 kHz、ステレオ）へ送り、キュー消費と終了コード 0 を確認しました。スピーカーからの音圧や音質は測定していません。
+
 ## 新しいテストを書くとき
 
 - pure module のテストは同じ source file の `#[cfg(test)] mod tests` に置きます。

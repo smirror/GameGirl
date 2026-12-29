@@ -1,8 +1,27 @@
 const ACTIVE: u8 = 0x80;
 const INTERNAL_CLOCK: u8 = 0x01;
 
+/// Data and clock driven towards the other end of the cable.
+#[derive(Clone, Copy)]
+pub(crate) struct Pins {
+    pub(crate) data: bool,
+    pub(crate) clock: bool,
+}
+
+impl Default for Pins {
+    fn default() -> Self {
+        // An unplugged data line is pulled high and supplies no clock.
+        Self {
+            data: true,
+            clock: false,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Serial {
+    pub(crate) input: Pins,
+    pub(crate) latched: Pins,
     data: u8,
     control: u8,
     bits_shifted: u8,
@@ -29,6 +48,19 @@ impl Serial {
 
     pub(crate) fn uses_internal_clock(&self) -> bool {
         self.control == (ACTIVE | INTERNAL_CLOCK)
+    }
+
+    pub(crate) fn output(&self) -> Pins {
+        Pins {
+            data: self.control & ACTIVE == 0 || self.out_bit(),
+            clock: self.uses_internal_clock(),
+        }
+    }
+
+    // Keep the pre-shift lines even if the CPU writes SB/SC later in this step.
+    pub(crate) fn sample_clock(&mut self) -> bool {
+        self.latched = self.output();
+        self.control & ACTIVE != 0 && (self.latched.clock || self.input.clock)
     }
 
     pub(crate) fn out_bit(&self) -> bool {

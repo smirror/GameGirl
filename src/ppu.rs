@@ -1,5 +1,5 @@
-//! DMG LCD timing and scanline rendering. No pixel FIFO yet:
-//! mode 3 takes a fixed 172 dots, without scroll, window or sprite penalties.
+//! DMG scanlines with fetch delays calculated at the end of OAM search.
+//! The CPU observes the resulting dot boundaries at M-cycle granularity.
 
 mod background;
 mod sprites;
@@ -15,7 +15,7 @@ pub(crate) const VBLANK: u8 = 1 << 0;
 const STAT: u8 = 1 << 1;
 const DOTS_PER_LINE: u16 = 456;
 const VISIBLE_LINES: u8 = SCREEN_HEIGHT as u8;
-const HBLANK_START: u16 = 80 + 172;
+const BASE_HBLANK: u16 = 80 + 172;
 const LINES_PER_FRAME: u8 = 154;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -47,6 +47,7 @@ pub(crate) struct Ppu {
     lyc: u8,
     line: u8,
     dot: u16,
+    hblank_dot: u16,
 }
 
 impl Ppu {
@@ -72,6 +73,7 @@ impl Ppu {
             lyc: 0,
             line: 0,
             dot: 0,
+            hblank_dot: BASE_HBLANK,
         }
     }
 
@@ -93,17 +95,40 @@ impl Ppu {
     }
 
     fn mode(&self) -> Mode {
+        self.mode_at(self.dot)
+    }
+
+    fn mode_at(&self, dot: u16) -> Mode {
         if !self.enabled() {
             Mode::HBlank
         } else if self.line >= VISIBLE_LINES {
             Mode::VBlank
-        } else if self.dot < 80 {
+        } else if dot < 80 {
             Mode::OamScan
-        } else if self.dot < HBLANK_START {
+        } else if dot < self.hblank_dot {
             Mode::Transfer
         } else {
             Mode::HBlank
         }
+    }
+
+    fn window_origin(&self) -> Option<i16> {
+        (self.window_triggered && self.lcdc & 0x21 == 0x21 && self.wx <= 166)
+            .then_some(i16::from(self.wx) - 7)
+    }
+
+    fn transfer_end(&self) -> u16 {
+        // The initial coarse tile may have up to seven pixels to discard.
+        // Starting the Window restarts the fetcher, costing another six dots.
+        let window = self.window_origin();
+        let mut end = BASE_HBLANK + u16::from(self.scx & 7);
+        if window.is_some() {
+            end += 6;
+        }
+        if self.lcdc & 2 != 0 {
+            end += self.sprites.fetch_dots(self.scx, window);
+        }
+        end
     }
 
     // All enabled sources drive a *single* IRQ line. A new source taking
@@ -141,10 +166,11 @@ impl Ppu {
             self.window_triggered |= self.line == self.wy;
         }
         self.dot += 4;
-        if self.line < VISIBLE_LINES && !self.blank_first_frame {
+        if self.line < VISIBLE_LINES {
             if self.dot == 80 {
                 self.sprites.scan(&self.oam, self.line, self.lcdc);
-            } else if self.dot == HBLANK_START {
+                self.hblank_dot = self.transfer_end();
+            } else if self.dot >= self.hblank_dot && self.dot - 4 < self.hblank_dot {
                 let colors = self.draw_background_line();
                 if self.lcdc & 2 != 0 {
                     self.draw_sprites(&colors);
@@ -166,16 +192,25 @@ impl Ppu {
         requests | self.update_stat()
     }
 
+    /// OAM data and the STAT mode bits are sampled in the final dot of
+    /// the read cycle, before a coincident mode change. The IRQ line and
+    /// debugger reads instead see the new state at the cycle boundary.
+    pub(crate) fn sample_read(&self, addr: u16) -> u8 {
+        self.read_in_mode(addr, self.mode_at(self.dot.saturating_sub(1)))
+    }
+
     pub(crate) fn read(&self, addr: u16) -> u8 {
+        self.read_in_mode(addr, self.mode())
+    }
+
+    fn read_in_mode(&self, addr: u16, mode: Mode) -> u8 {
         match addr {
-            0x8000..=0x9FFF if self.mode() != Mode::Transfer => {
-                self.vram[usize::from(addr - 0x8000)]
+            0x8000..=0x9FFF if mode != Mode::Transfer => self.vram[usize::from(addr - 0x8000)],
+            0xFE00..=0xFE9F if matches!(mode, Mode::HBlank | Mode::VBlank) => {
+                self.oam[usize::from(addr - 0xFE00)]
             }
-            0xFE00..=0xFE9F if self.oam_accessible() => self.oam[usize::from(addr - 0xFE00)],
             0xFF40 => self.lcdc,
-            0xFF41 => {
-                0x80 | self.stat_enable | (u8::from(self.ly() == self.lyc) << 2) | self.mode() as u8
-            }
+            0xFF41 => 0x80 | self.stat_enable | (u8::from(self.ly() == self.lyc) << 2) | mode as u8,
             0xFF42 => self.scy,
             0xFF43 => self.scx,
             0xFF44 => self.ly(),
@@ -266,6 +301,51 @@ mod tests {
             assert_eq!(ppu.tick(), if m + 1 == 114 * 144 { VBLANK } else { 0 });
         }
         assert_eq!((ppu.read(0xFF44), ppu.read(0xFF41)), (0, 0x86));
+    }
+
+    #[test]
+    fn fine_scroll_window_and_obj_delay_stat_and_memory_ports_not_ly() {
+        // (fine scroll, Window X, sprite X positions, expected HBlank dot)
+        for (scx, wx, objects, end) in [
+            (0, 167, &[][..], 252),
+            (7, 167, &[], 259),
+            (1, 7, &[], 259),
+            (0, 166, &[8], 269),
+            (0, 167, &[8, 10], 269), // share a background fetch
+            (0, 167, &[8, 16], 274),
+            (0, 167, &[0, 168], 263), // left-hidden fetch, no right fetch
+            (5, 87, &[8, 88], 280),   // Window has its own alignment
+        ] {
+            let mut ppu = Ppu::after_boot();
+            ppu.write(0xFF40, 0);
+            ppu.write(0xFF43, scx);
+            ppu.write(0xFF4B, wx);
+            for (i, &x) in objects.iter().enumerate() {
+                ppu.oam[i * 4] = 16;
+                ppu.oam[i * 4 + 1] = x;
+            }
+            ppu.write(0xFF41, 8);
+            ppu.write(0xFF40, 0xB3);
+            while ppu.dot + 4 < end {
+                assert_eq!(ppu.tick(), 0);
+            }
+            assert_eq!(ppu.hblank_dot, end);
+            assert_eq!(ppu.read(0xFF41) & 3, 3);
+            ppu.write(0x8000, 0x42);
+            ppu.write(0xFE9F, 0x42);
+            assert_eq!((ppu.read(0x8000), ppu.read(0xFE9F)), (255, 255));
+            assert_eq!(ppu.tick(), STAT);
+            assert_eq!(ppu.read(0xFF41) & 3, 0);
+            assert_eq!((ppu.read(0x8000), ppu.read(0xFE9F)), (0, 0));
+            assert_eq!(
+                ppu.sample_read(0xFF41) & 3,
+                if end % 4 == 0 { 3 } else { 0 }
+            );
+            while ppu.line == 0 {
+                assert_eq!(ppu.tick(), 0);
+            }
+            assert_eq!((ppu.line, ppu.dot), (1, 0));
+        }
     }
 
     #[test]

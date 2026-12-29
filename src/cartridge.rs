@@ -2,8 +2,11 @@ use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+mod camera;
 mod mapper;
+mod rtc;
 use mapper::Mapper;
+use rtc::Rtc;
 
 pub const MIN_CARTRIDGE_HEADER_LEN: usize = 0x150;
 const ENTRY_POINT_RANGE: Range<usize> = 0x0100..0x0104;
@@ -37,6 +40,70 @@ impl Cartridge {
 
     pub fn rom_len(&self) -> usize {
         self.rom.len()
+    }
+
+    /// Advance powered cartridge devices by one DMG M-cycle.
+    pub fn tick(&mut self) {
+        self.mapper.tick();
+    }
+
+    /// Instantaneous MBC5 motor output, independent of the RAM enable line.
+    pub fn rumble_on(&self) -> bool {
+        self.mapper.rumble_on()
+    }
+
+    /// Supply post-sensor luma for the next capture (row major, 0 = black).
+    /// Ignored on cartridges without a camera.
+    pub fn set_camera_frame(&mut self, frame: &[u8; 128 * 112]) {
+        self.mapper.set_camera_frame(frame);
+    }
+
+    pub fn has_battery(&self) -> bool {
+        matches!(
+            self.rom[CARTRIDGE_TYPE_OFFSET],
+            0x03 | 0x06 | 0x0F | 0x10 | 0x13 | 0x1B | 0x1E | 0xFC
+        )
+    }
+
+    pub(crate) fn rom_bytes(&self) -> &[u8] {
+        &self.rom
+    }
+
+    pub(crate) fn battery_len(&self) -> usize {
+        self.mapper.ram.len()
+            + if self.mapper.rtc.is_some() {
+                Rtc::SAVE_LEN
+            } else {
+                0
+            }
+    }
+
+    pub(crate) fn append_battery(&self, bytes: &mut Vec<u8>, now: u64) {
+        bytes.extend_from_slice(&self.mapper.ram);
+        if let Some(rtc) = &self.mapper.rtc {
+            rtc.save(bytes, now);
+        }
+    }
+
+    pub(crate) fn restore_battery(&mut self, bytes: &[u8], now: u64) -> io::Result<()> {
+        if bytes.len() != self.battery_len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "wrong battery size",
+            ));
+        }
+        let (ram, clock) = bytes.split_at(self.mapper.ram.len());
+        if self.rom[CARTRIDGE_TYPE_OFFSET] == 0x06 && ram.iter().any(|b| *b > 15) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid MBC2 RAM",
+            ));
+        }
+        if let Some(rtc) = &mut self.mapper.rtc {
+            *rtc = Rtc::restore(clock, now)?;
+        }
+        self.mapper.ram.copy_from_slice(ram);
+        Ok(())
     }
 
     pub fn read_rom(&self, address: u16) -> u8 {
@@ -111,7 +178,9 @@ pub enum CartridgeType {
     RomOnly,
     Mbc1,
     Mbc2,
+    Mbc3,
     Mbc5,
+    Camera,
     Unsupported(u8),
 }
 
@@ -121,7 +190,9 @@ impl CartridgeType {
             0x00 => Self::RomOnly,
             0x01..=0x03 => Self::Mbc1,
             0x05 | 0x06 => Self::Mbc2,
-            0x19..=0x1B => Self::Mbc5,
+            0x0F..=0x13 => Self::Mbc3,
+            0x19..=0x1E => Self::Mbc5,
+            0xFC => Self::Camera,
             other => Self::Unsupported(other),
         }
     }
@@ -291,10 +362,10 @@ mod tests {
     #[test]
     fn rejects_unsupported_cartridge_type() {
         let mut bytes = rom_bytes();
-        bytes[CARTRIDGE_TYPE_OFFSET] = 0x10; // MBC3 with RTC
+        bytes[CARTRIDGE_TYPE_OFFSET] = 0xFF;
 
         match Cartridge::from_bytes(bytes) {
-            Err(CartridgeError::UnsupportedCartridgeType(0x10)) => {}
+            Err(CartridgeError::UnsupportedCartridgeType(0xFF)) => {}
             other => panic!("expected unsupported cartridge type, got {other:?}"),
         }
     }
@@ -340,6 +411,91 @@ mod tests {
         assert_eq!(cart.read_ram(0xBFFF), 0xF2);
         cart.write_rom(0x2100, 0);
         assert_eq!(cart.read_rom(0x4000), 1);
+    }
+
+    #[test]
+    fn mbc3_banks_have_seven_bits_and_only_timer_boards_expose_registers() {
+        let mut cart = banked(0x13, 6, 3);
+        for (value, expected) in [(0, 1), (0x20, 32), (0x60, 96), (0xFF, 127), (0x80, 1)] {
+            cart.write_rom(0x2000, value);
+            assert_eq!(cart.read_rom(0x4000), expected);
+        }
+        cart.write_rom(0, 0x0A);
+        cart.write_ram(0xA000, 0xBB);
+        for select in [8, 12, 13, 255] {
+            cart.write_rom(0x4000, select);
+            cart.write_ram(0xA000, 0x55);
+            assert_eq!(cart.read_ram(0xA000), 0xFF);
+        }
+        cart.write_rom(0x4000, 0);
+        assert_eq!(cart.read_ram(0xA000), 0xBB);
+
+        let mut timer = banked(0x0F, 0, 3);
+        timer.write_rom(0x4000, 8);
+        timer.write_ram(0xA000, 1);
+        assert_eq!(timer.read_ram(0xA000), 0xFF);
+        timer.write_rom(0, 0x0A);
+        assert_eq!(timer.read_ram(0xA000), 0);
+        timer.write_rom(0x4000, 0);
+        timer.write_ram(0xA000, 0xBB);
+        assert_eq!(timer.read_ram(0xA000), 0xFF);
+    }
+
+    #[test]
+    fn rtc_halt_preserves_partial_second_and_disable_only_gates_access() {
+        let mut cart = banked(0x10, 0, 2);
+        cart.write_rom(0, 10);
+        cart.write_rom(0x4000, 12);
+        cart.tick();
+        cart.write_ram(0xA000, 0x40);
+        for _ in 0..1_048_576 {
+            cart.tick();
+        }
+        cart.write_ram(0xA000, 0);
+        cart.write_rom(0, 0);
+        for _ in 0..1_048_574 {
+            cart.tick();
+        }
+        cart.write_rom(0, 10);
+        cart.write_rom(0x4000, 8);
+        assert_eq!(cart.read_ram(0xA000), 0);
+        cart.tick();
+        assert_eq!(cart.read_ram(0xA000), 1);
+    }
+
+    #[test]
+    fn camera_pauses_and_resumes_the_original_exposure_and_blocks_ram_while_busy() {
+        let mut cart = banked(0xFC, 5, 4);
+        cart.write_rom(0x2000, 0);
+        assert_eq!(cart.read_rom(0x4000), 0);
+        cart.write_rom(0, 10);
+        cart.write_ram(0xA000, 0xA5);
+        cart.write_rom(0x4000, 16);
+        cart.write_ram(0xA001, 0x80);
+        cart.write_ram(0xA003, 2);
+        cart.write_ram(0xA006, 128);
+        cart.write_ram(0xA000, 1);
+        cart.write_rom(0x4000, 0);
+        cart.write_ram(0xA000, 0);
+        assert_eq!(cart.read_ram(0xA000), 0);
+        cart.tick();
+        cart.write_rom(0x4000, 16);
+        cart.write_ram(0xA000, 0);
+        cart.write_ram(0xA006, 0);
+        cart.write_rom(0x4000, 0);
+        cart.tick();
+        assert_eq!(cart.read_ram(0xA000), 0xA5);
+        assert_eq!(cart.read_ram(0xA100), 0);
+        cart.write_rom(0x4000, 16);
+        cart.write_ram(0xA000, 1);
+        for _ in 0..32_476 {
+            cart.tick();
+        }
+        assert_eq!(cart.read_ram(0xA000), 1);
+        cart.tick();
+        assert_eq!(cart.read_ram(0xA000), 0);
+        cart.write_rom(0x4000, 0);
+        assert_eq!(cart.read_ram(0xA100), 0x88);
     }
 
     #[test]

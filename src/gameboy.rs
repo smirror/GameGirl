@@ -39,6 +39,11 @@ impl GameBoy {
         &self.bus
     }
 
+    /// Append buffered stereo PCM to `out` without advancing the machine.
+    pub fn drain_audio(&mut self, out: &mut Vec<i16>) {
+        self.bus.drain_audio(out);
+    }
+
     /// Last complete LCD frame. Reading it never advances the machine.
     /// The display goes white immediately when the ROM disables the LCD.
     pub fn frame(&self) -> &Frame {
@@ -57,6 +62,14 @@ impl GameBoy {
     /// Execute one instruction, service one interrupt, or wait one M-cycle
     /// while halted. A failed decode consumes the opcode fetch but restores PC.
     pub fn step(&mut self) -> Result<Step, UnsupportedOpcode> {
+        self.step_with_serial(Default::default())
+    }
+
+    pub(crate) fn step_with_serial(
+        &mut self,
+        input: crate::serial::Pins,
+    ) -> Result<Step, UnsupportedOpcode> {
+        self.bus.serial.input = input;
         let before = self.m_cycles();
         self.cpu.step(&mut self.bus)?;
         Ok(Step {

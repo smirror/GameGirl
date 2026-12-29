@@ -16,12 +16,12 @@ CLI ── ヘッダー表示 ──► CartridgeHeader / Cartridge
 
 - [main.rs](../../src/main.rs) は拡張子と引数を検査します。通常はヘッダーを表示し、未対応の種別でも種別コードを確認できます。`--test-rom` では `load_cartridge_file` で読み込んだ `Cartridge` を `GameBoy::new` に渡します。
 - [cartridge.rs](../../src/cartridge.rs) はバイト列とヘッダーを所有します。短い入力や未対応形式は `CartridgeError` です。
-- [バンク制御](../../src/cartridge/mapper.rs) は ROM-only、MBC1、MBC2、振動なしの MBC5 に対応します。ROM の読み出しは範囲を確認し、欠けた部分を `0xFF` とします。1 MiB の MBC1 でバンク 16 にも同じロゴがあれば MBC1M 配線と推定します。MBC2 は外部 RAM のヘッダー設定にかかわらず 512 × 4 bit の内蔵 RAM を使います。RAM の永続化と RTC は未対応です。
+- [バンク制御](../../src/cartridge/mapper.rs) は ROM-only、MBC1、MBC2、MBC3、MBC5、カメラに対応します。ROM の読み出しは範囲を確認し、欠けた部分を `0xFF` とします。1 MiB の MBC1 でバンク 16 にも同じロゴがあれば MBC1M 配線と推定します。MBC2 は外部 RAM のヘッダー設定にかかわらず 512 × 4 bit の内蔵 RAM を使います。[BatterySave](../../src/save.rs) がバッテリー RAM と [MBC3 の時計](../../src/cartridge/rtc.rs)を保存します。時計は STOP 中も含めて 1,048,576 M-cycles で 1 秒進みます。停止ビットがなければ、復元時に保存後の経過秒を加算します。ホスト時計が戻っても負の時間は加えません。
 - [gameboy.rs](../../src/gameboy.rs) は CPU と Bus を所有します。Boot ROM は実行せず、DMG の起動後を想定したレジスタ値と `PC=0x0100` から開始します。
 
 ## 命令と時間
 
-[CPU](../../src/cpu.rs) は転送、[算術・論理演算](../../src/cpu/alu.rs)、分岐、スタック操作と割り込みを処理します。`LD (HL),(HL)` に見える `0x76` は HALT です。CB 命令のオペランド処理を共通化し、BIT だけは書き戻しません。STOP と無効な命令はフェッチの 1 M-cycle を消費し、PC を命令先頭に戻して `UnsupportedOpcode` を返します。
+[CPU](../../src/cpu.rs) は転送、[算術・論理演算](../../src/cpu/alu.rs)、分岐、スタック操作と割り込みを処理します。`LD (HL),(HL)` に見える `0x76` は HALT です。CB 命令のオペランド処理を共通化し、BIT だけは書き戻しません。STOP は選択中の P1 入力が低くなるまで本体クロックを止め、待機中は経過時間とカートリッジだけを進めます。無効な命令はフェッチの 1 M-cycle を消費し、PC を命令先頭に戻して `UnsupportedOpcode` を返します。
 
 [Bus](../../src/bus.rs) の CPU 用読み書きと内部待機で 1 M-cycle ずつ進めます。`Step::m_cycles` は経過時間の報告で、呼び出し側が機器を再度進める必要はありません。`GameBoy::bus().read8` による観測では時間が進みません。
 
@@ -29,11 +29,11 @@ CLI ── ヘッダー表示 ──► CartridgeHeader / Cartridge
 
 [Timer](../../src/timer.rs) は 1 M-cycle で内部カウンタを 4 進めます。TAC で選んだ信号の立ち下がりを検出し、DIV リセットや TAC 変更も同じ規則で処理します。TIMA のオーバーフローから 1 M-cycle 後に TMA を転送し、IF の bit 2 を立てます。
 
-`step()` は命令実行のほか、HALT 中の待機（1 M-cycle）または割り込み受理（5 M-cycles）を行います。`IE & IF` の下位 5 bit に要求があれば復帰し、IME が有効なときだけ優先順位の最も高い 1 件を受理します。EI は次の命令の後、DI と RETI は即時に IME を変更します。
+`step()` は命令実行のほか、HALT 中の待機（1 M-cycle）または割り込み受理（5 M-cycles）を行います。`IE & IF` の下位 5 bit に要求があれば復帰し、IME が有効なときだけ優先順位の最も高い 1 件を受理します。EI は次の命令の後、DI と RETI は即時に IME を変更します。割り込み先はスタックへの上位バイト書き込み後、下位バイト書き込み前に決めます。上位バイトで IE が変わると割り込み先が 0 になることがあります。DMG ABC の起動後は 14 M-cycles で分周器が `AC00` に達します。
 
 ## LCD の進行
 
-[PPU](../../src/ppu.rs) が LCDC、STAT、LY、LYC、VRAM、OAM を所有します。1 M-cycle で 4 dots、1 行は 456 dots です。表示期間は OAM 検索を 80 dots、転送を 172 dots 固定とし、残りを HBlank とします。CPU は Mode 2・3 で OAM、Mode 3 で VRAM にアクセスできません。LCD を止めると走査位置はリセットされ、メモリは保持されます。
+[PPU](../../src/ppu.rs) が LCDC、STAT、LY、LYC、VRAM、OAM を所有します。1 M-cycle で 4 dots、1 行は 456 dots です。OAM 検索は 80 dots、転送は最短 172 dots です。SCX の下位 3 bit、Window 開始時の 6 dots、スプライトごとの 6 dots と同一タイルの先頭での最大 5 dots を加算し、残りを HBlank とします。CPU による OAM と STAT のモード読み出しは、転送境界の直前の dot を参照します。CPU は Mode 2・3 で OAM、Mode 3 で VRAM にアクセスできません。LCD を止めると走査位置はリセットされ、メモリは保持されます。
 
 全 154 行のうち 144 行目の開始時に VBlank を要求します。STAT は有効なモード条件と LY=LYC 条件をまとめ、信号が 0 から 1 になるときだけ割り込みを要求します。
 
@@ -61,4 +61,10 @@ DMG の Window は走査行の開始時に WY の一致を記録し、WX−7 か
 
 [診断処理](../../src/rom_test.rs)は `Step::serial_start`（開始時の SB）と `Step::serial_bit`（送信線の値）を区別します。転送中に再開始された不完全なバイトは合否に使いません。
 
-起動直後のクロック位相、LCD 再開直後の特殊な走査時間、転送時間の変動、ドット単位の OAM 走査、WX の特殊位置での表示の乱れ、2 台の同期は未実装です。[設計比較](../dmg_core_design.md)と[テスト範囲](TESTING.md)を参照してください。
+[step_linked](../../src/link.rs) は経過時間が短い本体を進め、両端がシフト前の信号を参照します。`Printer::step` はプリンタ初期化に対応します。通信端子とは別に、`Cartridge::set_camera_frame` でセンサー処理後の輝度 128×112 画素を渡し、`Cartridge::rumble_on` で MBC5 の振動信号を取得できます。
+
+## 音声と精度の限界
+
+[APU](../../src/apu.rs) のフレームシーケンサは DIV リセットを含む内部カウンタ bit 12 の立ち下がりで進みます。矩形波 2 系統・波形・ノイズを 48 kHz ステレオに合成します。`GameBoy::drain_audio` でバッファから PCM を取り出し、[SDL 側](../../src/audio.rs)だけが実際の音声デバイスを操作します。
+
+OAM は 1 行に 1 回参照します。走査中の書き込み、WX の特殊位置、LCD 再開直後の時間、通信端子への同時書き込み、音声のアナログ特性は厳密には再現しません。[設計比較](../dmg_core_design.md)と[テスト範囲](TESTING.md)を参照してください。

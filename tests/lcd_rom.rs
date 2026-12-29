@@ -158,7 +158,10 @@ fn check_suite(suite: &str, name: &str) {
         .expect("missing quit@serial_dump in mooneye symbols");
     // The mapper suite sweeps entire register ranges. Its longest case,
     // mbc2/bits_ramg, needs over 6.2 million M-cycles to report a result.
-    let limit = if suite == "emulator-only" {
+    let limit = if name == "ppu/intr_2_mode0_timing_sprites" {
+        // Two timed scans per OAM configuration, each aligned to a new frame.
+        10_000_000
+    } else if suite == "emulator-only" {
         7_000_000
     } else {
         1_200_000
@@ -186,6 +189,30 @@ fn mooneye_reg_f_reports_a_real_verdict() {
         FAIL,
         1_200_000,
     );
+}
+
+#[test]
+fn mooneye_ppu_hblank_scroll() {
+    check_mooneye("ppu/hblank_ly_scx_timing-GS");
+}
+
+#[test]
+fn mooneye_ppu_interrupts_and_read_ports() {
+    for name in [
+        "intr_2_mode0_timing",
+        "intr_2_mode3_timing",
+        "intr_2_oam_ok_timing",
+        "intr_2_0_timing",
+        "intr_1_2_timing-GS",
+        "stat_irq_blocking",
+    ] {
+        check_mooneye(&format!("ppu/{name}"));
+    }
+}
+
+#[test]
+fn mooneye_ppu_sprite_fetch() {
+    check_mooneye("ppu/intr_2_mode0_timing_sprites");
 }
 
 #[test]
@@ -297,6 +324,21 @@ fn mooneye_instruction_bus_timing() {
     ] {
         check_mooneye(name);
     }
+}
+
+#[test]
+fn mooneye_boot_regs_dmg_abc() {
+    check_mooneye("boot_regs-dmgABC");
+}
+
+#[test]
+fn mooneye_boot_div_dmg_abc_mgb() {
+    check_mooneye("boot_div-dmgABCmgb");
+}
+
+#[test]
+fn mooneye_interrupts_ie_push() {
+    check_mooneye("interrupts/ie_push");
 }
 
 #[test]

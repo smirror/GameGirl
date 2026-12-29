@@ -8,6 +8,28 @@ pub(super) struct LineSprites {
 }
 
 impl LineSprites {
+    /// Each object fetch takes six dots. Only the first object to interrupt
+    /// a given background or Window tile also waits for the fetcher to yield.
+    pub(super) fn fetch_dots(&self, scx: u8, window: Option<i16>) -> u16 {
+        let mut dots = 0;
+        let mut previous = None;
+        for &[_, x, _, _] in &self.entries[..self.len] {
+            if x >= 168 {
+                break; // Sorted; remaining objects never trigger a fetch.
+            }
+            let left = i16::from(x) - 8;
+            let origin = window.filter(|&wx| left >= wx);
+            let pos = left - origin.unwrap_or(-i16::from(scx));
+            let tile = (origin, pos.div_euclid(8));
+            if previous != Some(tile) {
+                dots += 5u16.saturating_sub(pos.rem_euclid(8) as u16);
+                previous = Some(tile);
+            }
+            dots += 6;
+        }
+        dots
+    }
+
     /// Approximate mode 2 with one snapshot at its end. The scan tests Y
     /// only: even an object entirely outside the horizontal viewport counts.
     pub(super) fn scan(&mut self, oam: &[u8; 160], line: u8, lcdc: u8) {
@@ -81,7 +103,7 @@ mod tests {
 
     fn render(ppu: &mut Ppu) -> [u8; SCREEN_WIDTH] {
         let line = usize::from(ppu.line);
-        for _ in 0..63 {
+        while ppu.line as usize == line {
             ppu.tick();
         }
         ppu.drawing[line]
@@ -96,9 +118,6 @@ mod tests {
         ppu.oam[40..44].copy_from_slice(&[16, 8, 1, 0]);
         assert_eq!(render(&mut ppu)[0], 0);
         ppu.oam[0] = 0;
-        for _ in 63..114 {
-            ppu.tick();
-        }
         ppu.write(0x8012, 0xFF);
         assert_eq!(render(&mut ppu)[0], 1);
     }

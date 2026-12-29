@@ -1,17 +1,17 @@
 ---
 gsd_state_version: 1.0
-milestone: v1.2
-milestone_name: Interactive DMG
-current_phase: 6
-current_phase_name: Window, sprites and Joypad
+milestone: v1.3
+milestone_name: DMG compatibility
+current_phase: 11
+current_phase_name: DMG audio
 current_plan: Complete
 status: completed
 ---
 
 # 再開位置
 
-Current Phase: 6
+Current Phase: 11
 
 **Status:** Complete
 
-[Window・スプライト・Joypad](ROADMAP.md#phase-6-window-sprites-and-joypad) まで完了。`cargo test --test joypad_rom` と [入力診断 ROM の操作手順](../README.md#ボタンを試す)で再現できる。次の候補は PPU の転送時間の精密化、またはバッテリー付き RAM の保存・復元。次のマイルストーンは未設定。
+[Phase 7〜11](ROADMAP.md#phase-7-lcd-transfer) の DMG 互換性、セーブ、通信・周辺機器、音声まで完了。[検証手順とデバイス出力結果](../docs/ja/TESTING.md#dmg-の互換性と周辺機器)・[操作方法](../README.md#音声とセーブ)・[精度の限界](../docs/ja/ARCHITECTURE.md#音声と精度の限界)を参照。次のマイルストーンは未設定。

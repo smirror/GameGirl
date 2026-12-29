@@ -242,6 +242,56 @@ fn ei_waits_one_instruction_then_services_only_the_highest_enabled_request() {
 }
 
 #[test]
+fn interrupt_priority_can_change_during_dispatch_but_not_after_the_push() {
+    for (warmup, vector, remaining) in [(2, 0x50, 0x10), (0, 0x60, 0x04)] {
+        let (mut cpu, mut bus) = machine(&[]);
+        cpu.ime = true;
+        bus.write8(0xFFFF, 0x14); // Timer and Joypad
+        bus.write8(0xFF0F, 0x10);
+        bus.write8(0xFF04, 0);
+        bus.write8(0xFF05, 0xFF);
+        bus.write8(0xFF07, 5);
+        // The timer requests its interrupt on dispatch cycle 3 or 5.
+        for _ in 0..warmup {
+            bus.idle();
+        }
+        step(&mut cpu, &mut bus, 5);
+        assert_eq!((cpu.pc, cpu.sp, cpu.ime()), (vector, 0xFFFC, false));
+        assert_eq!(bus.pending_interrupts(), remaining);
+    }
+}
+
+#[test]
+fn stop_with_a_selected_button_held_is_halt_or_a_one_byte_nop() {
+    for pending in [false, true] {
+        let (mut cpu, mut bus) = machine(&[0x10, 0]);
+        bus.set_button(crate::Button::A, true);
+        if pending {
+            bus.write8(0xFFFF, 0x10);
+        }
+        step(&mut cpu, &mut bus, 1);
+        assert!(!cpu.stopped());
+        assert_eq!(cpu.halted(), !pending);
+        assert_eq!(cpu.pc, if pending { 0x101 } else { 0x102 });
+        assert_eq!(bus.read8(0xFF04), 0xAB);
+    }
+}
+
+#[test]
+fn enabled_irq_alone_neither_blocks_stop_nor_wakes_it() {
+    let (mut cpu, mut bus) = machine(&[0x10, 0x3E, 9]);
+    bus.write8(0xFFFF, 1); // VBlank already pending, IME off.
+    step(&mut cpu, &mut bus, 1);
+    step(&mut cpu, &mut bus, 1);
+    assert!(cpu.stopped());
+    assert_eq!(cpu.pc, 0x101);
+    bus.set_button(crate::Button::Down, true);
+    step(&mut cpu, &mut bus, 2);
+    assert_eq!((cpu.a, cpu.pc), (9, 0x103));
+    assert_eq!(bus.pending_interrupts(), 1);
+}
+
+#[test]
 fn di_cancels_pending_ei_and_repeated_ei_does_not_postpone_it() {
     for (next, enabled) in [(0xF3, false), (0xFB, true)] {
         let (mut cpu, mut bus) = machine(&[0xFB, next, 0]);

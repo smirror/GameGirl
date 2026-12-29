@@ -22,6 +22,7 @@ pub struct Cpu {
     ime: bool,
     enable_pending: bool,
     halted: bool,
+    stopped: bool,
     halt_bug: bool,
 }
 
@@ -55,6 +56,7 @@ impl Cpu {
             ime: false,
             enable_pending: false,
             halted: false,
+            stopped: false,
             halt_bug: false,
         }
     }
@@ -65,6 +67,11 @@ impl Cpu {
 
     pub fn halted(&self) -> bool {
         self.halted
+    }
+
+    /// STOP gates the oscillator until a selected P1 input goes low.
+    pub fn stopped(&self) -> bool {
+        self.stopped
     }
 
     pub fn af(&self) -> u16 {
@@ -131,10 +138,14 @@ impl Cpu {
         }
     }
 
+    fn push_byte(&mut self, bus: &mut Bus, byte: u8) {
+        self.sp = self.sp.wrapping_sub(1);
+        bus.cpu_write(self.sp, byte);
+    }
+
     fn push(&mut self, bus: &mut Bus, value: u16) {
         for byte in value.to_be_bytes() {
-            self.sp = self.sp.wrapping_sub(1);
-            bus.cpu_write(self.sp, byte);
+            self.push_byte(bus, byte);
         }
     }
 
@@ -161,25 +172,57 @@ impl Cpu {
         self.pc = address;
     }
 
-    fn service_interrupt(&mut self, bus: &mut Bus, pending: u8) {
-        let bit = pending.trailing_zeros();
+    fn service_interrupt(&mut self, bus: &mut Bus) {
         self.ime = false;
         self.enable_pending = false;
         self.halt_bug = false;
-        bus.acknowledge(1 << bit);
         bus.idle();
         bus.idle();
-        self.push(bus, self.pc);
+        let [hi, lo] = self.pc.to_be_bytes();
+        self.push_byte(bus, hi);
+        // Priority is resolved after the high write but before the low write.
+        // A wrapping stack can change IE and even cancel the vector entirely.
+        let pending = bus.pending_interrupts();
+        self.push_byte(bus, lo);
+        self.pc = if pending == 0 {
+            0
+        } else {
+            let bit = pending.trailing_zeros();
+            bus.acknowledge(1 << bit);
+            0x40 + 8 * bit as u16
+        };
         bus.idle();
-        self.pc = 0x40 + 8 * bit as u16;
+    }
+
+    fn stop(&mut self, bus: &mut Bus) {
+        // On DMG an enabled request makes STOP a one-byte instruction.
+        // Otherwise the padding byte is skipped without another fetch cycle.
+        let pending = bus.pending_interrupts() != 0;
+        if !pending {
+            self.pc = self.pc.wrapping_add(1);
+        }
+        if bus.joypad_low() {
+            // With the wake signal already asserted, STOP acts as HALT or NOP.
+            self.halted = !pending;
+        } else {
+            bus.write8(0xFF04, 0); // Reset DIV, including its timer falling edge.
+            self.stopped = true;
+        }
     }
 
     pub(crate) fn step(&mut self, bus: &mut Bus) -> Result<(), UnsupportedOpcode> {
+        if self.stopped {
+            if !bus.joypad_low() {
+                bus.stop_wait();
+                return Ok(());
+            }
+            self.stopped = false;
+        }
         let pending = bus.pending_interrupts();
         if pending != 0 {
             self.halted = false;
             if self.ime {
-                self.service_interrupt(bus, pending);
+                self.service_interrupt(bus);
                 return Ok(());
             }
         } else if self.halted {
@@ -279,6 +322,7 @@ impl Cpu {
                 self.add_hl(self.pair(pair));
                 bus.idle();
             }
+            0x10 => self.stop(bus),
             0x18 | 0x20 | 0x28 | 0x30 | 0x38 => {
                 let offset = self.fetch(bus) as i8;
                 if opcode == 0x18 || self.condition(opcode) {

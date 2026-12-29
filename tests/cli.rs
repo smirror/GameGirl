@@ -44,6 +44,66 @@ fn window_cli_presents_hello_world_then_exits_at_the_limit() {
     assert!(output.status.success(), "{output:?}");
 }
 
+#[cfg(feature = "window")]
+#[test]
+fn window_audio_and_battery_survive_restart_without_touching_raw_saves() {
+    use game_girl::cartridge::load_cartridge_file;
+    use game_girl::save::BatterySave;
+
+    struct WorkDir(PathBuf);
+    impl Drop for WorkDir {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+    let path = temp_path("restart");
+    fs::create_dir(&path).unwrap();
+    let dir = WorkDir(path);
+    let rom = dir.0.join("counter.gb");
+    let save = dir.0.join("counter.gb.ggsav");
+    let raw = dir.0.join("counter.sav");
+    fs::write(&raw, b"other emulator").unwrap();
+    let mut bytes = rom_only_bytes();
+    bytes[0x147] = 0x13; // MBC3 + RAM + battery, no RTC
+    bytes[0x149] = 2;
+    let code = [
+        0x3E, 10, 0xEA, 0, 0, // RAM enable
+        0x21, 0, 0xA0, 0x34, // INC (A000) once on every launch
+        0x18, 0xFE,
+    ];
+    bytes[0x100..0x100 + code.len()].copy_from_slice(&code);
+    fs::write(&rom, &bytes).unwrap();
+    let play = || {
+        Command::new(cli_path())
+            .env("SDL_VIDEODRIVER", "dummy")
+            .env("SDL_RENDER_DRIVER", "software")
+            .env("SDL_AUDIODRIVER", "dummy")
+            .args(["--window", "--audio"])
+            .arg(&rom)
+            .arg("3")
+            .output()
+            .unwrap()
+    };
+    let mut expected = load_cartridge_file(&rom).unwrap();
+    expected.write_rom(0, 10);
+    let initial = expected.read_ram(0xA000);
+    for boot in 1..=2 {
+        let output = play();
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("Audio: dummy"));
+        let mut restored = load_cartridge_file(&rom).unwrap();
+        BatterySave::load(&save, &mut restored, 0).unwrap();
+        restored.write_rom(0, 10);
+        assert_eq!(restored.read_ram(0xA000), initial.wrapping_add(boot));
+    }
+    fs::write(&save, b"truncated").unwrap();
+    let error = play();
+    assert!(!error.status.success());
+    assert!(String::from_utf8_lossy(&error.stderr).contains("could not load"));
+    assert_eq!(fs::read(save).unwrap(), b"truncated");
+    assert_eq!(fs::read(raw).unwrap(), b"other emulator");
+}
+
 fn temp_path(file_name: &str) -> PathBuf {
     let suffix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -114,7 +174,7 @@ fn loads_banked_cartridges_and_displays_the_controller() {
 fn prints_header_before_rejecting_unsupported_cartridge_type() {
     let path = temp_path("unsupported.gb");
     let mut bytes = rom_only_bytes();
-    bytes[0x0147] = 0x10; // MBC3 with an unsupported RTC.
+    bytes[0x0147] = 0xFF; // HuC1 is not implemented.
     fs::write(&path, bytes).expect("test ROM should be writable");
 
     let output = Command::new(cli_path())
@@ -126,12 +186,12 @@ fn prints_header_before_rejecting_unsupported_cartridge_type() {
 
     assert!(!output.status.success());
     assert!(
-        String::from_utf8_lossy(&output.stdout).contains("cartridge_type: Unsupported(16) (0x10)"),
+        String::from_utf8_lossy(&output.stdout).contains("cartridge_type: Unsupported(255) (0xFF)"),
         "stdout should include parsed header, got: {}",
         String::from_utf8_lossy(&output.stdout)
     );
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("unsupported cartridge type: 0x10"),
+        String::from_utf8_lossy(&output.stderr).contains("unsupported cartridge type: 0xFF"),
         "stderr should explain unsupported type, got: {}",
         String::from_utf8_lossy(&output.stderr)
     );

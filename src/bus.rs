@@ -1,3 +1,4 @@
+use crate::apu::Apu;
 use crate::cartridge::Cartridge;
 use crate::dma::OamDma;
 use crate::joypad::{Button, Joypad};
@@ -8,12 +9,13 @@ use crate::timer::Timer;
 const WRAM_SIZE: usize = 0x2000;
 const IO_SIZE: usize = 0x80;
 const HRAM_SIZE: usize = 0x7F;
-const SERIAL_PERIOD_M: u64 = 128; // 4,194,304 T/s ÷ 8,192 bits/s ÷ 4 T/M
+pub(crate) const SERIAL_PERIOD_M: u64 = 128; // 4,194,304 T/s ÷ 8,192 bits/s ÷ 4 T/M
 
 pub struct Bus {
     cartridge: Cartridge,
     wram: [u8; WRAM_SIZE],
     ppu: Ppu,
+    apu: Apu,
     dma: OamDma,
     dma_bus: Option<(u16, u8)>,
     io_registers: [u8; IO_SIZE],
@@ -22,7 +24,7 @@ pub struct Bus {
     interrupt_flags: u8,
     joypad: Joypad,
     timer: Timer,
-    serial: Serial,
+    pub(crate) serial: Serial,
     pub(crate) m_cycles: u64,
     pub(crate) frame_ready: bool,
     pub(crate) serial_start: Option<u8>,
@@ -35,6 +37,7 @@ impl Bus {
             cartridge,
             wram: [0; WRAM_SIZE],
             ppu: Ppu::after_boot(),
+            apu: Apu::after_boot(),
             dma: OamDma::after_boot(),
             dma_bus: None,
             io_registers: [0; IO_SIZE],
@@ -51,6 +54,17 @@ impl Bus {
         }
     }
 
+    /// Append pending 48 kHz interleaved left/right samples without advancing time.
+    /// Only the newest 4096 stereo frames are retained if the host falls behind.
+    pub fn drain_audio(&mut self, out: &mut Vec<i16>) {
+        self.apu.drain_audio(out);
+    }
+
+    /// Inspect the cartridge for battery persistence and peripheral outputs.
+    pub fn cartridge(&self) -> &Cartridge {
+        &self.cartridge
+    }
+
     pub(crate) fn frame(&self) -> &Frame {
         self.ppu.frame()
     }
@@ -59,6 +73,17 @@ impl Bus {
         if self.joypad.set(button, pressed) {
             self.interrupt_flags |= 1 << 4;
         }
+    }
+
+    pub(crate) fn joypad_low(&self) -> bool {
+        self.joypad.read() & 0x0F != 0x0F
+    }
+
+    pub(crate) fn stop_wait(&mut self) {
+        // Keep host input polling and timeouts progressing while the DMG
+        // oscillator (and thus the timer, LCD, DMA, and serial clock) is off.
+        self.m_cycles = self.m_cycles.wrapping_add(1);
+        self.cartridge.tick(); // The RTC has its own crystal.
     }
 
     pub(crate) fn pending_interrupts(&self) -> u8 {
@@ -72,7 +97,12 @@ impl Bus {
     // Only CPU accesses and internal wait cycles advance time, never inspection.
     pub(crate) fn cpu_read(&mut self, addr: u16) -> u8 {
         self.idle();
-        self.read8(addr)
+        match addr {
+            0xFE00..=0xFE9F | 0xFF41 => self
+                .dma_conflict(addr)
+                .unwrap_or_else(|| self.ppu.sample_read(addr)),
+            _ => self.read8(addr),
+        }
     }
 
     pub(crate) fn cpu_write(&mut self, addr: u16, value: u8) {
@@ -91,6 +121,7 @@ impl Bus {
 
     fn advance(&mut self, tac_write: Option<u8>) {
         self.m_cycles = self.m_cycles.wrapping_add(1);
+        self.cartridge.tick();
         let lcd_requests = self.ppu.tick();
         self.interrupt_flags |= lcd_requests;
         // Latch the edge across the whole CPU step, independently of IE and IF.
@@ -100,14 +131,19 @@ impl Bus {
             self.ppu.dma_write(source as u8, byte);
             (source, byte)
         });
+        let div = self.timer.read(0xFF04);
         if self.timer.tick(tac_write) {
             self.interrupt_flags |= 1 << 2;
         }
+        self.apu.tick();
+        if div & 0x10 != 0 && self.timer.read(0xFF04) & 0x10 == 0 {
+            self.apu.clock_sequencer();
+        }
         // Start the free-running divider at our post-boot epoch. Its hardware
-        // boot phase is not calibrated yet. An unplugged input is pulled high.
-        if self.m_cycles.is_multiple_of(SERIAL_PERIOD_M) && self.serial.uses_internal_clock() {
-            self.serial_bit = Some(self.serial.out_bit());
-            if self.serial.shift_in(true) {
+        // boot phase is not calibrated yet. Linked machines share this epoch.
+        if self.m_cycles.is_multiple_of(SERIAL_PERIOD_M) && self.serial.sample_clock() {
+            self.serial_bit = Some(self.serial.latched.data);
+            if self.serial.shift_in(self.serial.input.data) {
                 self.interrupt_flags |= 1 << 3;
             }
         }
@@ -146,6 +182,7 @@ impl Bus {
             0xFF02 => self.serial.control(),
             0xFF04..=0xFF07 => self.timer.read(addr),
             0xFF0F => self.interrupt_flags | 0xE0,
+            0xFF10..=0xFF3F => self.apu.read(addr),
             0xFF46 => self.dma.page(),
             0xFF4D => 0xFF, // KEY1 (CPU speed switch) exists only on CGB.
             0xFF03..=0xFF7F => self.io_registers[io_index(addr)],
@@ -179,8 +216,15 @@ impl Bus {
                     self.serial_start = Some(self.serial.data());
                 }
             }
-            0xFF04..=0xFF07 => self.timer.write(addr, value),
+            0xFF04..=0xFF07 => {
+                // Resetting DIV can also produce a falling edge on DIV-APU.
+                if addr == 0xFF04 && self.timer.read(addr) & 0x10 != 0 {
+                    self.apu.clock_sequencer();
+                }
+                self.timer.write(addr, value);
+            }
             0xFF0F => self.interrupt_flags = value & 0x1F,
+            0xFF10..=0xFF3F => self.apu.write(addr, value),
             0xFF46 => self.dma.start(value),
             0xFF4D => {}
             0xFF03..=0xFF7F => self.io_registers[io_index(addr)] = value,

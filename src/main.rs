@@ -1,3 +1,5 @@
+#[cfg(feature = "window")]
+mod audio;
 mod rom_test;
 #[cfg(feature = "window")]
 mod window;
@@ -12,14 +14,19 @@ use game_girl::GameBoy;
 enum Mode {
     Inspect,
     Test(u64),
-    Window(Option<u64>),
+    Window { limit: Option<u64>, audio: bool },
 }
 
 fn main() -> ExitCode {
     let mut args = env::args();
     let program = args.next().unwrap_or_else(|| "game_girl".to_string());
 
-    let args: Vec<_> = args.collect();
+    let mut args: Vec<_> = args.collect();
+    let audio =
+        matches!(args.as_slice(), [flag, option, ..] if flag == "--window" && option == "--audio");
+    if audio {
+        args.remove(1);
+    }
     let (file_path, mode) = match args.as_slice() {
         [path] if !matches!(path.as_str(), "--test-rom" | "--window") => (path, Mode::Inspect),
         [flag, path, rest @ ..]
@@ -39,7 +46,7 @@ fn main() -> ExitCode {
                 }
             };
             let mode = if flag == "--window" {
-                Mode::Window(limit)
+                Mode::Window { limit, audio }
             } else {
                 Mode::Test(limit.unwrap_or(1_000_000))
             };
@@ -48,7 +55,9 @@ fn main() -> ExitCode {
         _ => {
             eprintln!("Usage: {program} <rom.gb|rom.gbc>");
             eprintln!("       {program} --test-rom <rom.gb> [max-m-cycles]");
-            eprintln!("       {program} --window <rom.gb> [max-frames] (feature: window)");
+            eprintln!(
+                "       {program} --window [--audio] <rom.gb> [max-frames] (feature: window)"
+            );
             return ExitCode::FAILURE;
         }
     };
@@ -61,7 +70,7 @@ fn main() -> ExitCode {
     match mode {
         Mode::Inspect => inspect(file_path),
         Mode::Test(limit) => run_test_rom(file_path, limit),
-        Mode::Window(limit) => match run_window(file_path, limit) {
+        Mode::Window { limit, audio } => match run_window(file_path, limit, audio) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("{error}");
@@ -72,13 +81,39 @@ fn main() -> ExitCode {
 }
 
 #[cfg(feature = "window")]
-fn run_window(path: &str, limit: Option<u64>) -> Result<(), String> {
-    let cartridge = load_cartridge_file(path).map_err(|error| error.to_string())?;
-    window::run(&mut GameBoy::new(cartridge), limit)
+fn run_window(path: &str, limit: Option<u64>, audio: bool) -> Result<(), String> {
+    use game_girl::save::BatterySave;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let now = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|time| time.as_secs())
+            .map_err(|e| format!("RTC clock unavailable: {e}"))
+    };
+    let mut cartridge = load_cartridge_file(path).map_err(|error| error.to_string())?;
+    // Keep GameGirl's versioned saves separate from raw .sav files and
+    // distinguish same-stem .gb and .gbc files. Never save on a failed run.
+    let save_path = format!("{path}.ggsav");
+    let battery = if cartridge.has_battery() {
+        Some(
+            BatterySave::load(&save_path, &mut cartridge, now()?)
+                .map_err(|e| format!("could not load '{save_path}': {e}"))?,
+        )
+    } else {
+        None
+    };
+    let mut gb = GameBoy::new(cartridge);
+    window::run(&mut gb, limit, audio)?;
+    if let Some(mut save) = battery {
+        save.flush(gb.bus().cartridge(), now()?)
+            .map_err(|e| format!("could not save '{save_path}': {e}"))?;
+    }
+    Ok(())
 }
 
 #[cfg(not(feature = "window"))]
-fn run_window(_path: &str, _limit: Option<u64>) -> Result<(), String> {
+fn run_window(_path: &str, _limit: Option<u64>, _audio: bool) -> Result<(), String> {
     Err("Window support is disabled. Run: cargo run --release --features window -- --window <rom.gb>".into())
 }
 

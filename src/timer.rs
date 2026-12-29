@@ -18,8 +18,9 @@ enum Reload {
 impl Timer {
     pub(crate) fn after_boot() -> Self {
         Self {
-            // DMG DIV after boot; the sub-byte boot phase is not calibrated.
-            divider: 0xAB00,
+            // DMG ABC: DIV first reads $AC at the end of M-cycle 14
+            // (entry NOP + JP, six NOPs, LDH in mooneye boot_div).
+            divider: 0xAC00 - 14 * 4,
             tima: 0,
             tma: 0,
             tac: 0,
@@ -101,6 +102,20 @@ impl Timer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dmg_entry_counts_down_to_the_first_div_edge_then_full_periods() {
+        let mut timer = Timer::after_boot();
+        for cycle in 0..=78 {
+            let expected = match cycle {
+                0..=13 => 0xAB,
+                14..=77 => 0xAC,
+                _ => 0xAD,
+            };
+            assert_eq!(timer.read(0xFF04), expected, "M-cycle {cycle}");
+            assert!(!timer.tick(None));
+        }
+    }
 
     fn running(tac: u8) -> Timer {
         let mut timer = Timer::after_boot();

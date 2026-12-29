@@ -11,7 +11,7 @@ impl Ppu {
             return colors;
         }
 
-        let window = self.window_triggered && self.lcdc & 0x20 != 0 && self.wx <= 166;
+        let window = self.window_origin().is_some();
         for (screen_x, color) in colors.iter_mut().enumerate() {
             let (x, y, map_bit) = if window && screen_x + 7 >= usize::from(self.wx) {
                 (

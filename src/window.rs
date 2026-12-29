@@ -95,8 +95,11 @@ fn handle_event(gb: &mut GameBoy, event: Event) -> bool {
     false
 }
 
-pub fn run(gb: &mut GameBoy, limit: Option<u64>) -> Result<(), String> {
+pub fn run(gb: &mut GameBoy, limit: Option<u64>, audio: bool) -> Result<(), String> {
     let sdl = sdl2::init()?;
+    let mut output = audio
+        .then(|| crate::audio::Output::open(&sdl))
+        .transpose()?;
     let video = sdl.video()?;
     let window = video
         .window("GameGirl", WIDTH, HEIGHT)
@@ -121,6 +124,9 @@ pub fn run(gb: &mut GameBoy, limit: Option<u64>) -> Result<(), String> {
             gb.step()
                 .map_err(|error| format!("{error} after {} M-cycles", gb.m_cycles()))?;
         }
+        if let Some(output) = &mut output {
+            output.submit(gb)?;
+        }
         draw(&mut canvas, &mut texture, gb.frame())?;
         canvas.present();
         deadline += period;
@@ -129,6 +135,9 @@ pub fn run(gb: &mut GameBoy, limit: Option<u64>) -> Result<(), String> {
             deadline = now; // Don't spend seconds catching up after suspension.
         }
         thread::sleep(deadline.saturating_duration_since(now));
+    }
+    if let Some(output) = output {
+        output.finish()?;
     }
     Ok(())
 }

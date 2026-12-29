@@ -20,15 +20,23 @@
 
 - [x] **Phase 6: Window, sprites and Joypad** — [診断 ROM](../roms/joypad/joypad.asm) が入力を読み、Window とスプライトの合成結果を[全画面で検証](../tests/joypad_rom.rs)する。
 
+## v1.3 — DMG の互換性と周辺機器
+
+- [x] **Phase 7: LCD transfer** — 可変長の画素転送。
+- [x] **Phase 8: Battery and RTC** — バッテリー RAM と MBC3 の保存・復元。
+- [x] **Phase 9: DMG CPU** — STOP、割り込み競合、起動状態。
+- [x] **Phase 10: Link and devices** — 通信とカートリッジ周辺機器。
+- [x] **Phase 11: DMG audio** — APU とホスト音声。
+
 <details>
-<summary>その先の互換性と周辺機器</summary>
+<summary>検証方針</summary>
 
 | 目標 | 実装と確認方法 |
 | --- | --- |
-| CPU の互換性 | MBC1 で [cpu_instrs](../roms/blargg-gb-tests/cpu_instrs/) の全 11 項目と [instr_timing](../roms/blargg-gb-tests/instr_timing/) のシリアル出力を検証済み。STOP、割り込み受付中の競合、実機の起動タイミングは別に検証する。 |
-| 通信・周辺機器 | [接続口の設計比較](../docs/dmg_core_design.md)をもとに、未接続、2 台の通信、プリンタ初期化を同じ本体で試す。カメラや振動は通信ポートではなく Cartridge 側で扱う。 |
-| セーブ | [MBC1・MBC2・振動なしの MBC5](../src/cartridge/mapper.rs) のバンク切り替えと RAM は実装済み。MBC3 / RTC とバッテリー付き RAM の永続化に対応し、再起動後の復元を確認する。 |
-| 音声 | APU の矩形波 2 系統、波形、ノイズを [dmg_sound](../roms/blargg-gb-tests/dmg_sound/) で検証してから音声出力につなぐ。 |
+| CPU の互換性 | MBC1 で [cpu_instrs](../roms/blargg-gb-tests/cpu_instrs/) の全 11 項目と [instr_timing](../roms/blargg-gb-tests/instr_timing/) のシリアル出力を検証済み。[STOP](../tests/cpu_dmg.rs)、割り込み受付中の競合、DMG ABC のレジスタ・DIV 起動位相を検証済み。 |
+| 通信・周辺機器 | [接続口の設計比較](../docs/dmg_core_design.md)をもとに、[未接続、2 台の通信、プリンタ初期化](../tests/link.rs)を検証済み。カメラと振動は [Cartridge 側の診断](../tests/cartridge_devices.rs)で確認する。 |
+| セーブ | [バッテリー RAM と MBC3 の時計](../src/save.rs)を保存し、[別プロセスでの復元](../tests/save.rs)を検証済み。 |
+| 音声 | APU の矩形波 2 系統、波形、ノイズを [dmg_sound](../tests/dmg_sound.rs) で検証し、[CoreAudio 出力](../docs/ja/TESTING.md#実デバイスの出力確認)を確認済み。 |
 
 CGB 固有のメモリバンク、パレット、倍速動作は DMG の回帰テストが安定してから扱う。
 
@@ -93,3 +101,63 @@ CGB 固有のメモリバンク、パレット、倍速動作は DMG の回帰�
 **Success Criteria**:
 1. Window と OBJ の重なり、優先順位、行制限を画素で確認する。
 2. キー入力を本体のボタンに変換し、ROM-only の診断 ROM で JOYP の選択、割り込み、画面変化まで再現する。
+
+### Phase 7: LCD transfer
+
+**Goal**: 可変 Mode 3 とバスのアクセス期間を同期する。
+
+**Depends on**: Phase 6
+
+**Requirements**: [LCD-07]
+
+**Success Criteria**:
+1. mooneye `ppu/intr_2_mode0_timing`、`intr_2_mode0_timing_sprites`、`hblank_ly_scx_timing-GS` が終了位置で BC/DE/HL = 0305/080D/1522 を返す。
+2. STAT と VRAM/OAM 制限を境界の前後で確認し、Hello World と入力診断の画素照合を維持する。
+
+### Phase 8: Battery and RTC
+
+**Goal**: バッテリーと時計を再起動後も保つ。
+
+**Depends on**: Phase 6
+
+**Requirements**: [SAVE-08]
+
+**Success Criteria**:
+1. MBC3 診断と制御時計で停止、ラッチ、日数桁上がり、経過秒を照合する。
+2. 別プロセスで各バッテリー形式のマーカーを復元し、破損時に元ファイルが変わらない。
+
+### Phase 9: DMG CPU
+
+**Goal**: CPU の停止、割り込み、起動を DMG に合わせる。
+
+**Depends on**: Phase 6
+
+**Requirements**: [CPU-09]
+
+**Success Criteria**:
+1. STOP 診断でキー入力から復帰し、mooneye `interrupts/ie_push`、`boot_regs-dmgABC`、`boot_div-dmgABCmgb` が終了位置で 0305/080D/1522 を返す。
+2. blargg `cpu_instrs` と `instr_timing` の合格を維持する。
+
+### Phase 10: Link and devices
+
+**Goal**: 通信端子とカートリッジ周辺機器を分離する。
+
+**Depends on**: Phase 6
+
+**Requirements**: [LINK-10, CART-10]
+
+**Success Criteria**:
+1. 未接続で FF、接続時は双方の送信値と IF.3、プリンタ INIT への 81/00 を診断 ROM と照合する。
+2. 固定カメラ入力のタイルと振動のオン・オフをバス経由で確認する。
+
+### Phase 11: DMG audio
+
+**Goal**: DMG の 4 チャンネルをホスト音声出力につなぐ。
+
+**Depends on**: Phase 6
+
+**Requirements**: [APU-11]
+
+**Success Criteria**:
+1. blargg `dmg_sound/rom_singles` 01〜12 が結果署名 DE B0 61 と終了コード 00 を返す。
+2. 独自のテスト信号で左右のミックスと消音、実デバイスへの出力・終了を確認する。
