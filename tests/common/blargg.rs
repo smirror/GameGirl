@@ -7,7 +7,7 @@ pub(super) fn check(
     suite: &str,
     name: &str,
     boot: fn(cartridge::Cartridge) -> GameBoy,
-    mut collect_output: impl FnMut(&mut GameBoy, &mut Vec<u8>),
+    mut after_step: impl FnMut(&mut GameBoy, &mut Vec<u8>),
 ) -> String {
     const LIMIT: u64 = 32_000_000;
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -16,8 +16,6 @@ pub(super) fn check(
         .join(name);
     let mut gb = boot(cartridge::load_cartridge_file(path).unwrap());
     let mut output = Vec::new();
-    // Diagnostic reproduction switch: never changes the pass conditions.
-    let raw = std::env::var_os("GAME_GIRL_BLARGG_RAW").is_some();
     let model = if gb.color_frame().is_some() {
         "CGB"
     } else {
@@ -29,8 +27,8 @@ pub(super) fn check(
         while gb.m_cycles() < target {
             gb.step()
                 .unwrap_or_else(|e| panic!("{suite}/{name}: {e} at {} M-cycles", gb.m_cycles()));
-            if running && !raw {
-                collect_output(&mut gb, &mut output);
+            if running {
+                after_step(&mut gb, &mut output);
             }
         }
         let [status, a, b, c] = [0xA000, 0xA001, 0xA002, 0xA003].map(|addr| gb.bus().read8(addr));
@@ -63,10 +61,10 @@ pub(super) fn check(
 }
 
 macro_rules! singles {
-    ($suite:literal, $boot:ident, $collect:expr, $($test:ident => $name:literal),+ $(,)?) => {
+    ($suite:literal, $boot:ident, $($test:ident => $name:literal),+ $(,)?) => {
         $(#[test]
         fn $test() {
-            blargg::check($suite, concat!("rom_singles/", $name), GameBoy::$boot, $collect);
+            blargg::check($suite, concat!("rom_singles/", $name), GameBoy::$boot, |_, _| {});
         })+
     };
 }

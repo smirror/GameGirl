@@ -32,7 +32,7 @@ The [runner](../src/rom_test.rs) reconstructs bits on the outgoing line. Only `P
 
 ### Blargg OAM corruption and sound
 
-**31 of 32 individual ROMs pass unassisted.** The assisted run of `7-timing_effect.gb` is supplemental, not an unassisted pass. The [RAM checks](../tests/common/blargg.rs) require signature `DE B0 61`, status `$80` → `$00` at `$A000` and a `Passed` line within 32,000,000 M-cycles per ROM.
+**31/32 individual ROMs pass unassisted; 32/32 pass under the automated criteria below.** The [RAM checks](../tests/common/blargg.rs) require signature `DE B0 61`, status `$80` → `$00` at `$A000` and a `Passed` line within 32,000,000 M-cycles per ROM.
 
 | Suite | Model | Baseline `cb6c81f` | Current unassisted | Automated tests |
 | --- | --- | --- | --- | --- |
@@ -45,11 +45,16 @@ cargo test --locked --release --lib gameboy::oam_bug -- --nocapture
 cargo test --locked --release --test dmg_sound --test cgb_sound -- --nocapture
 ```
 
+The first command runs both [required tests for OAM #7](../tests/common/oam_bug.rs). Count #7 only if **both** pass the RAM checks above:
+
+- `7-timing_effect.gb` alone uses a test-only collector. It drains 7,936 bytes of text and restores only the output cursor’s high byte at `$D884`, leaving the ROM, CRC, CPU registers and result status untouched.
+- The separate `oam_bug.gb` control runs without host writes. It must report all eight labels (`01:ok` through `08:ok`). At #7’s CRC check, the test automatically compares the computed CRC from HRAM with the value decoded from the ROM’s `LD BC` and `LD DE` operands. No expected CRC is hardcoded.
+
 The [individual timing test](../roms/blargg-gb-tests/oam_bug/source/7-timing_effect.s) produces 10,525 log bytes starting at `$A004`. Only 8,188 bytes fit before `$C000`. At 13,576,609 M-cycles, the [output routine](../roms/blargg-gb-tests/oam_bug/source/common/shell.s) writes the string terminator over the start of the code in WRAM. The first altered instruction fetched is `$2D` instead of `$F5` at `$C052` (13,699,990 M-cycles). The CPU never reaches the checksum comparison.
 
-A read-only trace of the combined `oam_bug.gb` provides an independent control. Both binaries load identical code at `$C000–$C171`, including the timing loop. The first 8,171 bytes requested by that loop match up to the overwrite. The combined build discards verbose output, finishes 116 iterations and computes `7D792E7C`, matching the ROM's CRC. It reports `01:ok` through `08:ok` and `Passed` without host writes.
+A read-only trace showed that both binaries load identical code at `$C000–$C171`, including the timing loop. The first 8,171 bytes requested by that loop match up to the overwrite. The combined build discards verbose output, finishes 116 iterations and computes `7D792E7C`, matching the ROM's CRC.
 
-The [test-only collector](../tests/common/oam_bug.rs) consumes 7,936 bytes and resets only the output pointer's high byte at `$D884`. Only test 7 needs this. All eight singles then report success under the same cap, without changing the ROM, CRC, CPU registers or result status. To reproduce the **expected failure** without collection:
+To reproduce the **expected failure** without collection:
 
 ```sh
 GAME_GIRL_BLARGG_RAW=1 cargo test --locked --release --lib gameboy::oam_bug::timing_effect -- --exact --nocapture

@@ -3,7 +3,7 @@ use game_girl::{cartridge, GameBoy};
 #[path = "common/blargg.rs"]
 mod blargg;
 
-blargg::singles!("cgb_sound", new_cgb, |_, _| {},
+blargg::singles!("cgb_sound", new_cgb,
     registers => "01-registers.gb",
     length_counter => "02-len ctr.gb",
     trigger => "03-trigger.gb",

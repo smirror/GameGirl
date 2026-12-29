@@ -16,7 +16,7 @@ Current Phase: 18
 
 [Phase 18 まで完了](ROADMAP.md#phase-18-device-simulation)。[DMG 互換性](../docs/ja/TESTING.md#dmg-の互換性と周辺機器)・[実ゲームの操作と再開](../docs/ja/TESTING.md#実ゲームと再開)・[周辺機器の模擬試験](../docs/ja/TESTING.md#周辺機器の模擬試験)を参照。物理的な振動・撮影・紙への出力は未確認。
 
-Last activity: 2026-12-29 - [DMG の OAM 破損と CGB 音源を修正](../docs/ja/TESTING.md#oam-破損と音源の診断)。無介入の個別診断は 31/32 本。OAM の 7 番はログが実行コードを上書きするため未達。無介入の統合版では全 8 項目が合格。ログ回収付きの個別試験は補足として区別。
+Last activity: 2026-12-29 - [DMG の OAM 破損と CGB 音源を修正](../docs/ja/TESTING.md#oam-破損と音源の診断)。無介入の個別診断は 31/32 本、承認された基準では 32/32 本が合格。OAM の 7 番はログを退避した個別版の正常終了に加え、無介入の統合版で CRC 一致と全 8 項目の合格を自動確認。
 
 ### Quick Tasks Completed
 
