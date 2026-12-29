@@ -102,24 +102,196 @@ fn shortcut(event: &Event) -> Option<Keycode> {
     }
 }
 
+// Keep the current session alive while browsing. A cancel or failed switch
+// must return to the same machine, not reload it from the battery file.
+struct Player {
+    active: Option<Session>,
+    browser: Option<Browser>,
+    input: Input,
+    output: Option<crate::audio::Output>,
+    title: String,
+    target: u64,
+}
+
+impl Player {
+    fn open(
+        path: &Path,
+        gui: bool,
+        options: &crate::Desktop<'_>,
+        sdl: &sdl2::Sdl,
+    ) -> Result<Self, String> {
+        let (active, browser) = if gui {
+            (None, Some(Browser::open(path)?))
+        } else {
+            let mut game = Session::open(path, options.camera)?;
+            if options.resume {
+                game.restore()?;
+            }
+            (Some(game), None)
+        };
+        Ok(Self {
+            target: active.as_ref().map_or(0, |game| game.gb.base_m_cycles()),
+            title: active.as_ref().map_or_else(String::new, Session::title),
+            active,
+            browser,
+            input: Input::new(sdl, options.controls)?,
+            output: options
+                .audio
+                .then(|| crate::audio::Output::open(sdl))
+                .transpose()?,
+        })
+    }
+
+    // A true result from an event handler requests normal shutdown.
+    fn event(&mut self, event: Event, gui: bool, options: &crate::Desktop<'_>) -> bool {
+        if matches!(
+            event,
+            Event::Quit { .. }
+                | Event::Window {
+                    win_event: WindowEvent::Close,
+                    ..
+                }
+        ) {
+            return true;
+        }
+        if self.browser.is_some() {
+            return self.browse(event);
+        }
+        let Some(game) = &mut self.active else {
+            return false;
+        };
+        let action =
+            shortcut(&event).or_else(|| gui.then(|| browser::toolbar_click(&event)).flatten());
+        match action {
+            Some(Keycode::F1) if gui => {
+                let dir = game.path.parent().unwrap_or(Path::new("."));
+                match Browser::open(dir) {
+                    Ok(menu) => {
+                        self.input.release(&mut game.gb);
+                        self.browser = Some(menu);
+                    }
+                    Err(e) => {
+                        eprintln!("Library: {e}");
+                        self.title = format!("{}  |  Library error", game.title());
+                    }
+                }
+            }
+            Some(key @ (Keycode::F5 | Keycode::F8)) => self.state_action(key, options),
+            _ => return self.input.event(&mut game.gb, event),
+        }
+        false
+    }
+
+    fn browse(&mut self, event: Event) -> bool {
+        self.input.device_event(&event);
+        if shortcut(&event) == Some(Keycode::Escape) {
+            let Some(game) = &self.active else {
+                return true;
+            };
+            self.title = game.title();
+            self.browser = None;
+            eprintln!("Library: cancelled");
+        } else if let Some(menu) = &mut self.browser {
+            let Some(file) = menu.event(event) else {
+                return false;
+            };
+            if let Err(e) = switch(&mut self.active, &file) {
+                eprintln!("Library: {e}");
+                menu.error = Some(e);
+                return false;
+            }
+            if let Some(game) = &self.active {
+                self.target = game.gb.base_m_cycles();
+                self.title = game.title();
+                eprintln!("Library: playing {}", self.title);
+            }
+            self.browser = None;
+        }
+        false
+    }
+
+    fn state_action(&mut self, key: Keycode, options: &crate::Desktop<'_>) {
+        let Some(game) = &mut self.active else { return };
+        let result = if key == Keycode::F5 {
+            game.snapshot().map(|()| "State saved")
+        } else {
+            options
+                .check_restore()
+                .and_then(|()| game.restore())
+                .map(|()| {
+                    self.input.release(&mut game.gb);
+                    if let Some(output) = &mut self.output {
+                        output.reset();
+                    }
+                    self.target = game.gb.base_m_cycles();
+                    "State restored"
+                })
+        };
+        let notice = result.unwrap_or_else(|e| {
+            eprintln!("{e}");
+            "State error"
+        });
+        self.title = format!("{}  |  {notice}", game.title());
+        eprintln!("{}", self.title);
+    }
+
+    fn render(
+        &mut self,
+        canvas: &mut Canvas<sdl2::video::Window>,
+        texture: &mut Texture<'_>,
+        gui: bool,
+        printer: &mut Option<devices::PrintJob<'_>>,
+    ) -> Result<(), String> {
+        if let Some(menu) = &self.browser {
+            self.title = menu.title();
+            return menu.draw(canvas);
+        }
+        let Some(game) = &mut self.active else {
+            return Ok(());
+        };
+        let gb = &mut game.gb;
+        // Pace by the LCD's base clock, not the current CGB CPU speed.
+        self.target += FRAME_M_CYCLES;
+        while gb.base_m_cycles() < self.target {
+            if let Some(job) = printer {
+                job.step(gb)?;
+            } else {
+                gb.step()
+                    .map_err(|e| format!("{e} after {} M-cycles", gb.m_cycles()))?;
+            }
+        }
+        self.input.update_rumble(gb);
+        if let Some(output) = &mut self.output {
+            output.submit(gb)?;
+        }
+        draw(canvas, texture, gb)?;
+        if gui {
+            browser::toolbar(canvas)?;
+        }
+        Ok(())
+    }
+
+    fn finish(mut self, save: bool) -> Result<(), String> {
+        if let Some(game) = &mut self.active {
+            self.input.release(&mut game.gb);
+        }
+        if let Some(output) = self.output {
+            output.finish()?;
+        }
+        if let Some(mut game) = self.active {
+            if save {
+                game.snapshot()?;
+            }
+            game.flush()?;
+        }
+        Ok(())
+    }
+}
+
 pub fn run(path: &Path, gui: bool, options: crate::Desktop<'_>) -> Result<(), String> {
     let mut printer = options.printer.map(devices::PrintJob::new).transpose()?;
-    let mut browser = gui.then(|| Browser::open(path)).transpose()?;
-    let mut active = if gui {
-        None
-    } else {
-        let mut game = Session::open(path, options.camera)?;
-        if options.resume {
-            game.restore()?;
-        }
-        Some(game)
-    };
     let sdl = sdl2::init()?;
-    let mut input = Input::new(&sdl, options.controls)?;
-    let mut output = options
-        .audio
-        .then(|| crate::audio::Output::open(&sdl))
-        .transpose()?;
+    let mut player = Player::open(path, gui, &options, &sdl)?;
     let video = sdl.video()?;
     let window = video
         .window("GameGirl", WIDTH, HEIGHT + if gui { 48 } else { 0 })
@@ -132,122 +304,23 @@ pub fn run(path: &Path, gui: bool, options: crate::Desktop<'_>) -> Result<(), St
     let mut events = sdl.event_pump()?;
     let period = Duration::from_secs_f64(FRAME_M_CYCLES as f64 / DMG_M_CYCLES_PER_SECOND);
     let mut deadline = Instant::now();
-    let mut target = active.as_ref().map_or(0, |s| s.gb.base_m_cycles());
-    let mut title = active.as_ref().map_or_else(String::new, Session::title);
     let mut shown = String::new();
     'app: for _ in 0..options.limit.unwrap_or(u64::MAX) {
-        if let Some(game) = &mut active {
-            input.begin_period(&mut game.gb);
+        if let Some(game) = &mut player.active {
+            player.input.begin_period(&mut game.gb);
         }
         for event in events.poll_iter() {
-            if matches!(
-                event,
-                Event::Quit { .. }
-                    | Event::Window {
-                        win_event: WindowEvent::Close,
-                        ..
-                    }
-            ) {
+            if player.event(event, gui, &options) {
                 break 'app;
             }
-            if let Some(menu) = &mut browser {
-                input.device_event(&event);
-                if shortcut(&event) == Some(Keycode::Escape) {
-                    let Some(game) = &active else {
-                        break 'app;
-                    };
-                    title = game.title();
-                    browser = None;
-                    eprintln!("Library: cancelled");
-                } else if let Some(file) = menu.event(event) {
-                    match switch(&mut active, &file) {
-                        Ok(()) => {
-                            if let Some(game) = &active {
-                                target = game.gb.base_m_cycles();
-                                title = game.title();
-                                eprintln!("Library: playing {title}");
-                            }
-                            browser = None;
-                        }
-                        Err(e) => {
-                            eprintln!("Library: {e}");
-                            menu.error = Some(e);
-                        }
-                    }
-                }
-                continue;
-            }
-            let Some(game) = &mut active else { continue };
-            let action =
-                shortcut(&event).or_else(|| gui.then(|| browser::toolbar_click(&event)).flatten());
-            match action {
-                Some(Keycode::F1) if gui => {
-                    input.release(&mut game.gb);
-                    browser = Some(Browser::open(game.path.parent().unwrap_or(path))?);
-                }
-                Some(key @ (Keycode::F5 | Keycode::F8)) => {
-                    let notice = if key == Keycode::F5 {
-                        game.snapshot().map(|()| "State saved")
-                    } else {
-                        options
-                            .check_restore()
-                            .and_then(|()| game.restore())
-                            .map(|()| {
-                                input.release(&mut game.gb);
-                                if let Some(output) = &mut output {
-                                    output.reset();
-                                }
-                                target = game.gb.base_m_cycles();
-                                "State restored"
-                            })
-                    };
-                    title = format!(
-                        "{}  |  {}",
-                        game.title(),
-                        notice.unwrap_or_else(|e| {
-                            eprintln!("{e}");
-                            "State error"
-                        })
-                    );
-                    eprintln!("{title}");
-                }
-                _ => {
-                    if input.event(&mut game.gb, event) {
-                        break 'app;
-                    }
-                }
-            }
         }
-        if let Some(menu) = &browser {
-            title = menu.title();
-            menu.draw(&mut canvas)?;
-        } else if let Some(game) = &mut active {
-            let gb = &mut game.gb;
-            // Pace by the LCD's base clock, not the current CGB CPU speed.
-            target += FRAME_M_CYCLES;
-            while gb.base_m_cycles() < target {
-                if let Some(job) = &mut printer {
-                    job.step(gb)?;
-                } else {
-                    gb.step()
-                        .map_err(|error| format!("{error} after {} M-cycles", gb.m_cycles()))?;
-                }
-            }
-            input.update_rumble(gb);
-            if let Some(output) = &mut output {
-                output.submit(gb)?;
-            }
-            draw(&mut canvas, &mut texture, gb)?;
-            if gui {
-                browser::toolbar(&mut canvas)?;
-            }
-        }
-        if title != shown {
+        player.render(&mut canvas, &mut texture, gui, &mut printer)?;
+        if player.title != shown {
             canvas
                 .window_mut()
-                .set_title(&title)
+                .set_title(&player.title)
                 .map_err(|e| e.to_string())?;
-            shown.clone_from(&title);
+            shown.clone_from(&player.title);
         }
         canvas.present();
         deadline += period;
@@ -257,19 +330,7 @@ pub fn run(path: &Path, gui: bool, options: crate::Desktop<'_>) -> Result<(), St
         }
         thread::sleep(deadline.saturating_duration_since(now));
     }
-    if let Some(game) = &mut active {
-        input.release(&mut game.gb);
-    }
-    if let Some(output) = output {
-        output.finish()?;
-    }
-    if let Some(mut game) = active {
-        if options.save {
-            game.snapshot()?;
-        }
-        game.flush()?;
-    }
-    Ok(())
+    player.finish(options.save)
 }
 
 #[cfg(test)]
@@ -356,6 +417,69 @@ mod tests {
         advance(&mut gb, 2);
         assert_eq!(gb.bus().read8(0xC000), 0);
         assert!(gb.frame() == &idle);
+    }
+
+    #[test]
+    fn library_and_state_events_preserve_the_active_game_on_errors() {
+        use std::fs;
+        struct Sandbox(std::path::PathBuf);
+        impl Drop for Sandbox {
+            fn drop(&mut self) {
+                fs::remove_dir_all(&self.0).unwrap();
+            }
+        }
+        let path = std::env::temp_dir().join(format!("gamegirl-player-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        let dir = Sandbox(path);
+        fs::write(dir.0.join("bad.gb"), [0]).unwrap();
+        fs::copy("roms/joypad/joypad.gb", dir.0.join("good.gb")).unwrap();
+        let mut player = Player {
+            active: None,
+            browser: Some(Browser::open(&dir.0).unwrap()),
+            input: Input::for_test(),
+            output: None,
+            title: String::new(),
+            target: 0,
+        };
+        let mut options = crate::Desktop::default();
+        let key = |keycode| Event::KeyDown {
+            timestamp: 0,
+            window_id: 0,
+            keycode: Some(keycode),
+            scancode: None,
+            keymod: Mod::NOMOD,
+            repeat: false,
+        };
+        assert!(!player.event(key(Keycode::Down), true, &options));
+        assert!(!player.event(key(Keycode::Return), true, &options));
+        assert!(player.browser.is_none());
+        let clock = |p: &Player| p.active.as_ref().unwrap().gb.base_m_cycles();
+        player.active.as_mut().unwrap().gb.step().unwrap();
+        let saved = clock(&player);
+        assert!(!player.event(key(Keycode::F5), true, &options));
+        assert!(player.title.ends_with("State saved"));
+        player.active.as_mut().unwrap().gb.step().unwrap();
+        let later = clock(&player);
+        assert!(later > saved);
+
+        assert!(!player.event(key(Keycode::F1), true, &options));
+        assert!(!player.event(key(Keycode::Return), true, &options)); // bad.gb
+        assert!(player.browser.as_ref().unwrap().error.is_some());
+        assert!(!player.event(key(Keycode::Escape), true, &options));
+        assert!(player.browser.is_none());
+        assert_eq!(clock(&player), later);
+
+        options.printer = Some("TestQueue");
+        assert!(!player.event(key(Keycode::F8), false, &options));
+        assert!(player.title.ends_with("State error"));
+        assert_eq!(clock(&player), later);
+        options.printer = None;
+        player.target = later;
+        assert!(!player.event(key(Keycode::F8), true, &options));
+        assert!(player.title.ends_with("State restored"));
+        assert_eq!(clock(&player), saved);
+        assert_eq!(player.target, saved);
+        assert!(player.event(key(Keycode::Escape), true, &options));
     }
 
     #[test]
