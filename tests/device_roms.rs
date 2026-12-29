@@ -1,6 +1,10 @@
 #[path = "../examples/device_roms/programs.rs"]
 mod programs;
 
+#[cfg(all(feature = "window", unix))]
+#[path = "device_roms/host.rs"]
+mod host;
+
 use game_girl::cartridge::Cartridge;
 use game_girl::link::Printer;
 use game_girl::{Button, GameBoy, FRAME_M_CYCLES};

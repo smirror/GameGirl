@@ -56,6 +56,23 @@ cargo run --release --example verify_games -- path/to/Patrick.gb path/to/TicTacT
 
 Mac の `--gui` では短すぎる ROM のエラーから DMG を開き、一覧のキャンセル、CGB への切替、保存、DMG 経由での再起動、CGB タイトルから保存した盤面への復元、Esc 終了を確認しました。DMG のプレイ開始以降は上記のコア試験で確認した範囲です。
 
+## 周辺機器のシミュレーション
+
+```sh
+cargo test --locked --release --all-features --test device_roms --test link --test cartridge_devices
+cargo test --locked --release --all-features --bin game_girl window::
+```
+
+Phase 18 の合格条件はシミュレーションです。物理的な振動、実カメラでの撮影、紙への出力は未確認です。実ゲームのコア試験や Mac の実画面確認とは別に、次を検証しました。
+
+| 対象 | 模擬条件・復帰手順 | 照合結果 |
+| --- | --- | --- |
+| パッド | SDL イベントで押下・解放、切断・再接続を再現し、モーター入力を記録 | 再接続後もボタン入力を検出。振動指示 `(0x6000, 200 ms)` と停止 `(0, 0)` がフォーカス喪失や切断などで計 5 組一致。診断 ROM では A で表示が反転し、離すと元に戻った。 |
+| カメラ | 短いフレームを受けて失敗した後、同じ設定で再起動し、模擬 `ffmpeg` から 128×112 の合成輝度を渡す | カートリッジで 4 階調に変換し、中央に表示。余白を含む LCD 23,040 画素すべてが期待値と一致。 |
+| プリンタ | 模擬 `lp` が最初のジョブを拒否。診断 ROM を再起動して再送 | 送信先・部数を検査し、1 ページの PDF に含まれる 160×64 の全 10,240 画素が ROM のテストカードと一致。 |
+
+[ホスト側の試験](../../tests/device_roms/host.rs)は Unix の一時ディレクトリに模擬コマンドだけを置き、子プロセスの `PATH` をそこに限定します。SDL はダミー表示で、LCD は保存した本体状態から比較します。AVFoundation 入力経路の試験は macOS 限定です。コア側では [通信と画素の一致](../../tests/device_roms.rs) も個別に確認します。
+
 ## 実機を使う診断
 
 ```sh
@@ -69,5 +86,3 @@ cargo run --release --features window -- --window ./local-diagnostics/rumble.gb
 
 - `--window --camera "カメラ名" ./local-diagnostics/camera.gb`：macOS の FFmpeg / AVFoundation で指定カメラから音声なしの 1 枚を取得します。機器名は他の接続機器と区別できる正式名を指定します。番号指定と誤認し得る数字から始まる名称は使えません。画角には試験用の白黒カードだけを置いてください。白黒の配置と向きがゲーム画面中央の 128×112 画素に反映されることを確認します。カメラの RAM やステートにも画像が残り得るため、専用フォルダを外部と同期しないでください。失敗時は機器名、接続と OS の許可を確認します。
 - `--window --printer キュー名 ./local-diagnostics/printer.gb`：指定した CUPS キューへ、ROM の通信から得た 160×64 のテストカードを 1 ページの PDF にして `lp` で 1 部だけ送ります。ジョブ ID は受付結果です。実際の紙で絵柄と左から白・明灰・暗灰・黒の並びを確認してください。中断時はキューを確認し、重複送信を避けます。
-
-`cargo test --test device_roms --test link` は合成画像・振動フラグ・シリアル通信の検証です。モックでのエラー復帰や PDF 照合も含め、撮影・振動・紙出力の実機合格を意味しません。
