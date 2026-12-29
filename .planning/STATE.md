@@ -16,10 +16,11 @@ Current Phase: 18
 
 [Phase 18 まで完了](ROADMAP.md#phase-18-device-simulation)。[DMG 互換性](../docs/ja/TESTING.md#dmg-の互換性と周辺機器)・[実ゲームの操作と再開](../docs/ja/TESTING.md#実ゲームと再開)・[周辺機器の模擬試験](../docs/ja/TESTING.md#周辺機器の模擬試験)を参照。物理的な振動・撮影・紙への出力は未確認。
 
-Last activity: 2026-12-29 - 日英ガイドを整理し、[通信の制限を再現](../docs/ja/TESTING.md#通信の制限を再現した条件)。実装は未変更。
+Last activity: 2026-12-29 - 倍速通信と GDMA 中の送信を修正し、ROM 読み込み・保存・ウィンドウ処理を整理。[通信の回帰試験](../docs/ja/TESTING.md#通信の回帰試験)を参照。
 
 ### Quick Tasks Completed
 
 | # | Description | Date | Commit | Directory |
 | --- | --- | --- | --- | --- |
 | 261229-m6e | 日英ドキュメント整理・保守性調査 | 2026-12-29 | `ab94639` | [ガイド](../docs/ja/README.md) |
+| 261229-mm3 | 混速リンクと長い GDMA の修正、ROM・保存・SDL 処理の整理 | 2026-12-29 | `e29fecb`・`08553d7`・`2362aab` | [回帰試験](../tests/link.rs) |
