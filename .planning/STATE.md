@@ -14,6 +14,12 @@ Current Phase: 18
 
 **Status:** Complete
 
-Phase 12〜17 の検証結果は [LCD 回帰試験](../tests/lcd_rom.rs) と [ゲーム・ステート・操作の確認](../docs/ja/PLAY.md) を参照。Phase 18 は [診断 ROM](../examples/device_roms.rs) と[周辺機器のシミュレーション](../docs/ja/PLAY.md#周辺機器のシミュレーション)で確認。物理的な振動・撮影・紙への出力は未確認。
+[Phase 18 まで完了](ROADMAP.md#phase-18-device-simulation)。[DMG 互換性](../docs/ja/TESTING.md#dmg-の互換性と周辺機器)・[実ゲームの操作と再開](../docs/ja/TESTING.md#実ゲームと再開)・[周辺機器の模擬試験](../docs/ja/TESTING.md#周辺機器の模擬試験)を参照。物理的な振動・撮影・紙への出力は未確認。
 
-[Phase 7〜11](ROADMAP.md#phase-7-lcd-transfer) の DMG 互換性、セーブ、通信・周辺機器、音声まで完了。[検証手順とデバイス出力結果](../docs/ja/TESTING.md#dmg-の互換性と周辺機器)・[操作方法](../README.md#音声とセーブ)・[精度の限界](../docs/ja/ARCHITECTURE.md#音声と精度の限界)を参照。Phase 12〜18 の条件は [ロードマップ](ROADMAP.md#phase-12-lcd-startup)を参照。
+Last activity: 2026-12-29 - 日英ガイドを整理し、[通信の制限を再現](../docs/ja/TESTING.md#通信の制限を再現した条件)。実装は未変更。
+
+### Quick Tasks Completed
+
+| # | Description | Date | Commit | Directory |
+| --- | --- | --- | --- | --- |
+| 261229-m6e | 日英ドキュメント整理・保守性調査 | 2026-12-29 | `ab94639` | [ガイド](../docs/ja/README.md) |
