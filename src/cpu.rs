@@ -141,7 +141,7 @@ impl Cpu {
     }
 
     fn fetch(&mut self, bus: &mut Bus) -> u8 {
-        let value = bus.cpu_read(self.pc);
+        let value = bus.cpu_read_inc_dec(self.pc);
         self.pc = self.pc.wrapping_add(1);
         value
     }
@@ -172,13 +172,17 @@ impl Cpu {
     }
 
     fn push(&mut self, bus: &mut Bus, value: u16) {
+        // The first SP decrement precedes both writes. The second shares
+        // the high-byte write, so a push exposes three addresses in all.
+        bus.idle_inc_dec(self.sp);
         for byte in value.to_be_bytes() {
             self.push_byte(bus, byte);
         }
     }
 
     fn pop(&mut self, bus: &mut Bus) -> u16 {
-        let lo = bus.cpu_read(self.sp);
+        // Only the low-byte read on POP/RET also glitches the address bus.
+        let lo = bus.cpu_read_inc_dec(self.sp);
         self.sp = self.sp.wrapping_add(1);
         let hi = bus.cpu_read(self.sp);
         self.sp = self.sp.wrapping_add(1);
@@ -195,7 +199,6 @@ impl Cpu {
     }
 
     fn call(&mut self, bus: &mut Bus, address: u16) {
-        bus.idle();
         self.push(bus, self.pc);
         self.pc = address;
     }
@@ -205,7 +208,7 @@ impl Cpu {
         self.enable_pending = false;
         self.halt_bug = false;
         bus.idle();
-        bus.idle();
+        bus.idle_inc_dec(self.sp);
         let [hi, lo] = self.pc.to_be_bytes();
         self.push_byte(bus, hi);
         // Priority is resolved after the high write but before the low write.
@@ -263,13 +266,13 @@ impl Cpu {
         }
 
         let pc = self.pc;
-        let opcode = self.fetch(bus);
-        // HALT with IME clear and a pending request suppresses exactly one
-        // opcode fetch increment, not the increment of the following operand.
-        if self.halt_bug {
-            self.pc = pc;
-            self.halt_bug = false;
-        }
+        // The HALT bug suppresses the fetch increment itself, including its
+        // IDU bus effect, but not the following operand's increment.
+        let opcode = if std::mem::take(&mut self.halt_bug) {
+            bus.cpu_read(pc)
+        } else {
+            self.fetch(bus)
+        };
         if !self.execute(bus, opcode) {
             self.pc = pc;
             return Err(UnsupportedOpcode { pc, opcode });
@@ -319,6 +322,8 @@ impl Cpu {
                 let addr = self.pair(pair.min(2)); // BC, DE, HL+, HL-
                 if opcode & 8 == 0 {
                     bus.cpu_write(addr, self.a);
+                } else if pair >= 2 {
+                    self.a = bus.cpu_read_inc_dec(addr);
                 } else {
                     self.a = bus.cpu_read(addr);
                 }
@@ -328,8 +333,9 @@ impl Cpu {
             }
             0x03 | 0x13 | 0x23 | 0x33 | 0x0B | 0x1B | 0x2B | 0x3B => {
                 let delta = if opcode & 8 == 0 { 1 } else { -1 };
-                self.set_pair(pair, self.pair(pair).wrapping_add_signed(delta));
-                bus.idle();
+                let addr = self.pair(pair);
+                bus.idle_inc_dec(addr);
+                self.set_pair(pair, addr.wrapping_add_signed(delta));
             }
             op if op & 0xC6 == 0x04 => {
                 let value = self.read_r8(bus, y);
@@ -422,7 +428,6 @@ impl Cpu {
                 } else {
                     self.pair(pair)
                 };
-                bus.idle();
                 self.push(bus, value);
             }
             op if op & 0xC7 == 0xC6 => {

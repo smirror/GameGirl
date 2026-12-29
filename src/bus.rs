@@ -3,7 +3,7 @@ use crate::cartridge::Cartridge;
 use crate::cgb::{Cgb, ColorFrame};
 use crate::dma::OamDma;
 use crate::joypad::{Button, Joypad};
-use crate::ppu::{Frame, Ppu, VBLANK};
+use crate::ppu::{Frame, OamAccess, Ppu, VBLANK};
 use crate::serial::Serial;
 use crate::timer::Timer;
 
@@ -67,7 +67,7 @@ impl Bus {
             } else {
                 Ppu::after_boot()
             },
-            apu: Apu::after_boot(),
+            apu: Apu::after_boot(color),
             dma: OamDma::after_boot(),
             dma_bus: None,
             io_registers: [0; IO_SIZE],
@@ -179,9 +179,31 @@ impl Bus {
         self.interrupt_flags &= !mask;
     }
 
+    // The 16-bit increment/decrement unit (IDU) drives the old address even
+    // during an internal cycle. The full FE page selects OAM, including FEA0–FF.
+    fn oam_conflict(&mut self, addr: u16, access: OamAccess) {
+        if addr >> 8 == 0xFE && self.dma_bus.is_none() {
+            self.ppu.oam_conflict(access);
+        }
+    }
+
+    pub(crate) fn idle_inc_dec(&mut self, addr: u16) {
+        self.idle();
+        self.oam_conflict(addr, OamAccess::Write);
+    }
+
     // Only CPU accesses and internal wait cycles advance time, never inspection.
     pub(crate) fn cpu_read(&mut self, addr: u16) -> u8 {
+        self.read_cycle(addr, OamAccess::Read)
+    }
+
+    pub(crate) fn cpu_read_inc_dec(&mut self, addr: u16) -> u8 {
+        self.read_cycle(addr, OamAccess::ReadIncDec)
+    }
+
+    fn read_cycle(&mut self, addr: u16, access: OamAccess) -> u8 {
         self.idle();
+        self.oam_conflict(addr, access);
         match addr {
             0x8000..=0x9FFF | 0xFE00..=0xFE9F | 0xFF41 => self
                 .dma_conflict(addr)
@@ -195,7 +217,9 @@ impl Bus {
             // TAC gates the divider during the write cycle, not after it.
             self.advance(Some(value));
         } else {
+            // A simultaneous IDU write has the same effect as the write alone.
             self.idle();
+            self.oam_conflict(addr, OamAccess::Write);
             if matches!(addr, 0x8000..=0x9FFF | 0xFE00..=0xFE9F) {
                 if self.dma_conflict(addr).is_none() {
                     self.interrupt_flags |= self.ppu.sample_write(addr, value);
@@ -623,6 +647,30 @@ mod tests {
         assert_eq!(bus.cpu_read(0xFF41) & 7, 0); // LY changes before mode 2.
         assert_eq!(bus.read8(0xFF44), 1);
         assert_eq!(bus.cpu_read(0xFF41) & 7, 2);
+    }
+
+    #[test]
+    fn only_dmg_cpu_bus_activity_corrupts_the_scanned_oam_row() {
+        for color in [false, true] {
+            for (addr, write, first) in [(0xFE98, false, 0xEC), (0xFEFF, true, 0xE8)] {
+                let mut bus = Bus::with_model(bus().cartridge, color);
+                // Seed rows 0 and 1 without restarting the LCD (the two
+                // models have different startup lines).
+                bus.ppu.dma_write(0, 0xCC);
+                bus.ppu.dma_write(4, 0xAA);
+                bus.ppu.dma_write(8, 0xF0);
+                // Debugger reads have no time or corruption side effects.
+                assert_eq!(bus.read8(addr), 0xFF);
+                if write {
+                    bus.cpu_write(addr, 0x12);
+                } else {
+                    assert_eq!(bus.cpu_read(addr), 0xFF);
+                }
+                bus.write8(0xFF40, 0);
+                assert_eq!(bus.read8(0xFE08), if color { 0xF0 } else { first });
+                assert_eq!(bus.read8(0xFE0C), if color { 0 } else { 0xAA });
+            }
+        }
     }
 
     #[test]

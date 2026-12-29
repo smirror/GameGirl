@@ -9,7 +9,7 @@ fn powered() -> Apu {
 
 #[test]
 fn power_clears_controls_but_retains_wave_ram_and_accepts_length_writes() {
-    let mut apu = Apu::after_boot();
+    let mut apu = Apu::after_boot(false);
     assert_eq!(apu.read(0xFF26), 0xF1);
     assert_eq!(apu.read(0xFF11), 0xBF);
     assert_eq!(apu.read(0xFF12), 0xF3);
@@ -26,6 +26,21 @@ fn power_clears_controls_but_retains_wave_ram_and_accepts_length_writes() {
     assert_eq!(apu.read(0xFF12), 0);
     assert_eq!(apu.read(0xFF25), 0);
     assert_eq!(apu.read(0xFF33), 0x6B);
+}
+
+#[test]
+fn only_dmg_retains_lengths_and_accepts_writes_while_off() {
+    for color in [false, true] {
+        let mut apu = Apu::after_boot(color);
+        for addr in [0xFF11, 0xFF16, 0xFF1B, 0xFF20] {
+            apu.write(addr, 0xFF);
+        }
+        apu.write(0xFF26, 0);
+        apu.write(0xFF20, 62);
+        apu.write(0xFF26, 0x80);
+        let lengths = apu.channels.each_ref().map(|ch| ch.length);
+        assert_eq!(lengths, if color { [0; 4] } else { [1, 1, 1, 2] });
+    }
 }
 
 #[test]
@@ -160,6 +175,46 @@ fn wave_fetch_redirects_ram_access_and_latches_nibbles_before_scaling() {
     assert_eq!(apu.wave.sample(0), 0);
     apu.write(0xFF1A, 0);
     assert_eq!(apu.read(0xFF30), 0xA3);
+}
+
+#[test]
+fn cgb_redirects_wave_reads_and_writes_between_fetches() {
+    let mut apu = Apu::after_boot(true);
+    apu.write(0xFF31, 0xBC);
+    apu.write(0xFF1A, 0x80);
+    apu.write(0xFF1D, 0xFC);
+    apu.write(0xFF1E, 0x87);
+    for _ in 0..6 {
+        apu.tick(); // 12 timer clocks; second sample fetched at 11
+    }
+    assert_eq!(apu.read(0xFF3F), 0xBC);
+    apu.write(0xFF30, 0xAB);
+    apu.write(0xFF1A, 0);
+    assert_eq!(apu.read(0xFF31), 0xAB);
+}
+
+#[test]
+fn wave_snapshot_restores_fetch_phase_but_retrigger_corruption_depends_on_hardware() {
+    use crate::state::State;
+
+    let mut apu = Apu::after_boot(false);
+    apu.write(0xFF30, 0x12);
+    apu.write(0xFF31, 0x34);
+    apu.write(0xFF1A, 0x80);
+    apu.write(0xFF1D, 0xFC);
+    apu.write(0xFF1E, 0x87);
+    for _ in 0..5 {
+        apu.tick(); // one timer clock before fetching byte 1
+    }
+    let mut state = Vec::new();
+    apu.encode(&mut state);
+    for color in [false, true] {
+        let mut restored = Apu::after_boot(color);
+        restored.decode(&mut state.as_slice()).unwrap();
+        restored.write(0xFF1E, 0x87);
+        restored.write(0xFF1A, 0);
+        assert_eq!(restored.read(0xFF30), if color { 0x12 } else { 0x34 });
+    }
 }
 
 #[test]

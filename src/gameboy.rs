@@ -128,6 +128,11 @@ impl GameBoy {
     }
 }
 
+// Keep the diagnostic output collector's WRAM access out of the public API.
+#[cfg(test)]
+#[path = "../tests/common/oam_bug.rs"]
+mod oam_bug;
+
 #[cfg(test)]
 mod tests {
     use super::*;

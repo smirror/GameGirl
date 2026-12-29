@@ -4,7 +4,10 @@
 use crate::cgb::{ColorFrame, ColorVideo};
 
 mod background;
+mod oam;
 mod sprites;
+
+pub(crate) use oam::OamAccess;
 
 pub const SCREEN_WIDTH: usize = 160;
 pub const SCREEN_HEIGHT: usize = 144;
@@ -315,6 +318,14 @@ impl Ppu {
                 .as_ref()
                 .map_or(0xFF, |video| video.read(addr, mode == Mode::Transfer)),
             _ => 0xFF,
+        }
+    }
+
+    // The DMG scanner reads two objects (one 8-byte row) per M-cycle.
+    // Sample the row at the CPU bus boundary, not the low byte of its address.
+    pub(crate) fn oam_conflict(&mut self, access: OamAccess) {
+        if self.color.is_none() && self.mode() == Mode::OamScan {
+            oam::corrupt(&mut self.oam, usize::from(self.dot / 4), access);
         }
     }
 

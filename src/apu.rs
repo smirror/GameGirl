@@ -1,4 +1,4 @@
-//! DMG sound hardware. Oscillators run on the bus clock, independently of
+//! DMG and CGB sound hardware. Oscillators run on the bus clock, independently of
 //! whether a host ever consumes the stereo output.
 mod pulse;
 #[cfg(test)]
@@ -25,6 +25,7 @@ const READ_MASK: [u8; 20] = [
 
 #[derive(Default)]
 pub(crate) struct Apu {
+    color: bool,
     powered: bool,
     next_step: u8,
     channels: [Channel; 4],
@@ -50,7 +51,7 @@ crate::state::fields!(
         volume,
         routing,
         sample_phase,
-        output
+        output; skip: color
     },
     |a| a.next_step < 8
         && a.sample_phase < M_CYCLES_PER_SECOND
@@ -83,8 +84,9 @@ crate::state::fields!(
 );
 
 impl Apu {
-    pub(crate) fn after_boot() -> Self {
+    pub(crate) fn after_boot(color: bool) -> Self {
         let mut apu = Self {
+            color,
             powered: true,
             volume: 0x77,
             routing: 0xF3,
@@ -112,7 +114,7 @@ impl Apu {
                 }
                 status
             }
-            0xFF30..=0xFF3F => self.wave.read(addr, self.channels[2].active),
+            0xFF30..=0xFF3F => self.wave.read(addr, self.channels[2].active, self.color),
             _ => 0xFF,
         }
     }
@@ -120,8 +122,11 @@ impl Apu {
     pub(crate) fn write(&mut self, addr: u16, value: u8) {
         match addr {
             0xFF26 => self.power(value & 0x80 != 0),
-            0xFF30..=0xFF3F => self.wave.write(addr, value, self.channels[2].active),
-            // On DMG only the length fields remain writable with power off.
+            0xFF30..=0xFF3F => self
+                .wave
+                .write(addr, value, self.channels[2].active, self.color),
+            // Only DMG accepts length writes while powered off.
+            _ if !self.powered && self.color => {}
             0xFF11 | 0xFF16 | 0xFF1B | 0xFF20 => {
                 let i = usize::from(addr - 0xFF11) / 5;
                 let max = max_length(i);
@@ -158,7 +163,7 @@ impl Apu {
                                     self.sweep.trigger(channel);
                                 }
                             }
-                            2 => self.wave.trigger(channel, was_active),
+                            2 => self.wave.trigger(channel, was_active && !self.color),
                             _ => self.noise.trigger(channel),
                         }
                     }
@@ -184,6 +189,11 @@ impl Apu {
             self.sweep = Sweep::default();
             self.wave.power_off();
             self.noise = Noise::default();
+        } else if !self.powered && on && self.color {
+            // CGB resets all four counters on power-up; DMG retains them.
+            for channel in &mut self.channels {
+                channel.length = 0;
+            }
         }
         self.powered = on;
     }
