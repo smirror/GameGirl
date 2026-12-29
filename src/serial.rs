@@ -22,6 +22,10 @@ impl Default for Pins {
 pub(crate) struct Serial {
     pub(crate) input: Pins,
     pub(crate) latched: Pins,
+    // Cable scheduling is relative to the connected peer, not snapshot state.
+    // Times are in half base M-cycles so double-speed edges stay exact.
+    pub(crate) latched_at: Option<u128>,
+    pub(crate) external_edge: Option<u128>,
     data: u8,
     control: u8,
     bits_shifted: u8,
@@ -34,7 +38,7 @@ crate::state::fields!(
         latched,
         data,
         control,
-        bits_shifted
+        bits_shifted; skip: latched_at, external_edge
     },
     |s| s.control & !(ACTIVE | INTERNAL_CLOCK) == 0
         && if s.control & ACTIVE == 0 {
@@ -63,6 +67,10 @@ impl Serial {
         self.bits_shifted = 0;
     }
 
+    pub(crate) fn active(&self) -> bool {
+        self.control & ACTIVE != 0
+    }
+
     pub(crate) fn uses_internal_clock(&self) -> bool {
         self.control == (ACTIVE | INTERNAL_CLOCK)
     }
@@ -75,9 +83,11 @@ impl Serial {
     }
 
     // Keep the pre-shift lines even if the CPU writes SB/SC later in this step.
-    pub(crate) fn sample_clock(&mut self) -> bool {
+    pub(crate) fn sample_clock(&mut self, at: u128) -> bool {
+        self.latched_at = Some(at);
         self.latched = self.output();
-        self.control & ACTIVE != 0 && (self.latched.clock || self.input.clock)
+        self.external_edge = None;
+        self.active()
     }
 
     pub(crate) fn out_bit(&self) -> bool {

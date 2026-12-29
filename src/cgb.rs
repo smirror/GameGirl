@@ -9,8 +9,15 @@ pub(crate) struct Cgb {
     pub(crate) half_cycle: bool,
     pub(crate) svbk: u8,
     pub(crate) source: u16,
-    pub(crate) destination: u16,
+    pub(crate) destination: DmaDestination,
     pub(crate) hdma5: u8,
+}
+
+#[derive(Default)]
+pub(crate) struct DmaDestination {
+    pub(crate) offset: u16,
+    // GDMA holds the CPU between blocks; HBlank DMA waits for the next edge.
+    pub(crate) general: bool,
 }
 
 impl Cgb {
@@ -20,7 +27,7 @@ impl Cgb {
             half_cycle: false,
             svbk: 0,
             source: 0,
-            destination: 0,
+            destination: DmaDestination::default(),
             hdma5: 0xFF,
         }
     }
@@ -31,6 +38,14 @@ impl Cgb {
 
     pub(crate) fn transferring(&self) -> bool {
         self.hdma5 & 0x80 == 0
+    }
+
+    pub(crate) fn hblank_dma(&self) -> bool {
+        self.transferring() && !self.destination.general
+    }
+
+    pub(crate) fn general_dma(&self) -> bool {
+        self.destination.general
     }
 
     pub(crate) fn read(&self, addr: u16) -> u8 {
@@ -50,12 +65,15 @@ impl Cgb {
             0xFF4D => self.key1 = (self.key1 & 0x80) | (value & 1),
             0xFF51 => self.source = (byte << 8) | (self.source & 0xF0),
             0xFF52 => self.source = (self.source & 0xFF00) | (byte & 0xF0),
-            0xFF53 => self.destination = ((byte & 0x1F) << 8) | (self.destination & 0xF0),
-            0xFF54 => self.destination = (self.destination & 0x1F00) | (byte & 0xF0),
-            0xFF55 if self.transferring() && value & 0x80 == 0 => self.hdma5 |= 0x80,
+            0xFF53 => {
+                self.destination.offset = ((byte & 0x1F) << 8) | (self.destination.offset & 0xF0)
+            }
+            0xFF54 => self.destination.offset = (self.destination.offset & 0x1F00) | (byte & 0xF0),
+            0xFF55 if self.hblank_dma() && value & 0x80 == 0 => self.hdma5 |= 0x80,
             0xFF55 => {
                 self.hdma5 = value & 0x7F;
-                if value & 0x80 == 0 || !lcd_on {
+                self.destination.general = value & 0x80 == 0 || !lcd_on;
+                if self.destination.general {
                     return self.hdma5 + 1;
                 }
                 return u8::from(hblank);
@@ -70,12 +88,15 @@ impl Cgb {
         if !self.transferring() {
             return None;
         }
-        let block = (self.source, self.destination);
+        let block = (self.source, self.destination.offset);
         self.source = self.source.wrapping_add(16);
-        self.destination = (self.destination + 16) & 0x1FF0;
+        self.destination.offset = (self.destination.offset + 16) & 0x1FF0;
         self.hdma5 = self.hdma5.wrapping_sub(1);
-        if self.destination == 0 {
+        if self.destination.offset == 0 {
             self.hdma5 = 0xFF; // Stop at the end of VRAM, rather than overwriting tiles.
+        }
+        if !self.transferring() {
+            self.destination.general = false;
         }
         Some(block)
     }

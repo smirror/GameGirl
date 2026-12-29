@@ -41,7 +41,7 @@ fn read_byte(gb: &mut GameBoy, limit: u64) -> Result<u8, Failure> {
         let step = gb
             .step()
             .map_err(|error| Failure::Unsupported(error.opcode))?;
-        // Budget is checked at instruction boundaries. A late PASS must not win.
+        // Check every step, including DMA stalls. A late PASS must not win.
         if gb.m_cycles() > limit {
             break;
         }

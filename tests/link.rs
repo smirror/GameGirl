@@ -8,9 +8,16 @@ const EXTERNAL: u8 = 0x80;
 // The ROM, not the host, starts each transfer, polls SC.7 and records SB and
 // IF in successive WRAM pairs. IE remains zero so IF.3 stays observable.
 fn diagnostic(bytes: &[u8], control: u8) -> GameBoy {
+    GameBoy::new(program(bytes, control, &[], false))
+}
+
+const DOUBLE: [u8; 6] = [0x3E, 1, 0xE0, 0x4D, 0x10, 0]; // KEY1; STOP
+
+fn program(bytes: &[u8], control: u8, startup: &[u8], gdma: bool) -> Cartridge {
     let mut rom = vec![0; 0x8000];
     rom[0x100..0x103].copy_from_slice(&[0xC3, 0x50, 0x01]); // JP $0150
-    let mut code = vec![0x21, 0x00, 0xC0]; // LD HL,$C000
+    let mut code = startup.to_vec();
+    code.extend([0x21, 0x00, 0xC0]); // LD HL,$C000
     if control == EXTERNAL {
         code.push(0x00); // Offset the two polling loops by one M-cycle.
     }
@@ -19,6 +26,14 @@ fn diagnostic(bytes: &[u8], control: u8) -> GameBoy {
             0xAF, 0xE0, 0x0F, // XOR A; LDH (IF),A
             0x3E, byte, 0xE0, 0x01, // LD A,byte; LDH (SB),A
             0x3E, control, 0xE0, 0x02, // LD A,control; LDH (SC),A
+        ]);
+        if gdma {
+            // Copy 128 blocks from ROM to VRAM while the serial port is active.
+            for (reg, value) in [(0x51, 0x40), (0x52, 0), (0x53, 0), (0x54, 0), (0x55, 0x7F)] {
+                code.extend([0x3E, value, 0xE0, reg]);
+            }
+        }
+        code.extend_from_slice(&[
             0xF0, 0x02, 0xE6, 0x80, 0x20, 0xFA, // LDH A,(SC); AND $80; JR NZ,-6
             0xF0, 0x01, 0x22, // LDH A,(SB); LD (HL+),A
             0xF0, 0x0F, 0x22, // LDH A,(IF); LD (HL+),A
@@ -26,7 +41,7 @@ fn diagnostic(bytes: &[u8], control: u8) -> GameBoy {
     }
     code.push(0x76); // HALT
     rom[0x150..0x150 + code.len()].copy_from_slice(&code);
-    GameBoy::new(Cartridge::from_bytes(rom).unwrap())
+    Cartridge::from_bytes(rom).unwrap()
 }
 
 fn check_received(gb: &GameBoy, expected: &[u8]) {
@@ -104,6 +119,92 @@ fn either_machine_can_clock_the_exchange_on_eight_shared_edges() {
         check_received(&a, &[0x3C, 0x99]);
         check_received(&b, &[0xA5, 0x42]);
     }
+}
+
+#[test]
+fn mixed_speed_peers_follow_the_clock_owner_in_either_direction() {
+    for (fast_clock, slow_clock) in [(INTERNAL, EXTERNAL), (EXTERNAL, INTERNAL)] {
+        let mut fast = GameBoy::new_cgb(program(&[0xA5, 0x42], fast_clock, &DOUBLE, false));
+        // Wait for the other end's KEY1 preparation and 2,050-cycle STOP pause.
+        let mut slow = GameBoy::new_dmg(program(&[0x3C, 0x99], slow_clock, &[0; 2056], false));
+        let mut edges = [Vec::new(), Vec::new()];
+        for _ in 0..30_000 {
+            let (side, step, time) = match step_linked(&mut fast, &mut slow).unwrap() {
+                LinkedStep::Left(s) => (0, s, fast.base_m_cycles()),
+                LinkedStep::Right(s) => (1, s, slow.base_m_cycles()),
+            };
+            if step.serial_bit.is_some() {
+                edges[side].push(time);
+            }
+        }
+        assert!(fast.base_m_cycles().abs_diff(slow.base_m_cycles()) <= 1);
+        for times in &edges {
+            assert_eq!(times.len(), 16);
+        }
+        for (a, b) in edges[0].iter().zip(&edges[1]) {
+            assert!(a.abs_diff(*b) <= 3, "edges at {a} and {b}");
+        }
+        let period = if fast_clock == INTERNAL { 64 } else { 128 };
+        assert!(edges[0]
+            .windows(2)
+            .all(|pair| (pair[1] - pair[0]).abs_diff(period) <= 3));
+        check_received(&fast, &[0x3C, 0x99]);
+        check_received(&slow, &[0xA5, 0x42]);
+    }
+}
+
+#[test]
+fn long_gdma_exposes_every_serial_edge_and_resumes_mid_transfer() {
+    for startup in [&[][..], &DOUBLE] {
+        let mut gb = GameBoy::new_cgb(program(b"PASS\n", INTERNAL, startup, true));
+        let mut bits = Vec::new();
+        let mut resumed: Option<GameBoy> = None;
+        while !gb.cpu().halted() && gb.m_cycles() < 20_000 {
+            let step = gb.step().unwrap();
+            bits.extend(step.serial_bit);
+            if let Some(other) = &mut resumed {
+                assert_eq!(other.step().unwrap(), step);
+            } else if bits.len() == 1 && gb.bus().read8(0xFF55) < 0x80 {
+                let mut other = GameBoy::new_cgb(program(b"PASS\n", INTERNAL, startup, true));
+                other.load_state(&gb.save_state().unwrap()).unwrap();
+                resumed = Some(other);
+            }
+        }
+        assert_eq!(bits.len(), 40);
+        for (byte, &expected) in bits.as_chunks::<8>().0.iter().zip(b"PASS\n") {
+            assert_eq!(
+                byte.iter().fold(0u8, |n, &bit| (n << 1) | u8::from(bit)),
+                expected
+            );
+        }
+        check_received(&gb, &[0xFF; 5]);
+        assert_eq!(gb.bus().read8(0xFF55), 0xFF);
+        assert!(gb.save_state().unwrap() == resumed.unwrap().save_state().unwrap());
+    }
+}
+
+#[test]
+fn linked_machines_exchange_data_through_gdma_stalls() {
+    for (fast_clock, slow_clock) in [(INTERNAL, EXTERNAL), (EXTERNAL, INTERNAL)] {
+        let mut fast = GameBoy::new_cgb(program(&[0xA5], fast_clock, &DOUBLE, true));
+        let mut slow = GameBoy::new_cgb(program(&[0x3C], slow_clock, &[0; 2056], true));
+        for _ in 0..5000 {
+            step_linked(&mut slow, &mut fast).unwrap();
+        }
+        check_received(&fast, &[0x3C]);
+        check_received(&slow, &[0xA5]);
+    }
+}
+
+#[test]
+fn printer_replies_shift_during_long_gdma() {
+    let init = [0x88, 0x33, 1, 0, 0, 0, 1, 0, 0, 0];
+    let mut gb = GameBoy::new_cgb(program(&init, INTERNAL, &[], true));
+    let mut printer = Printer::default();
+    while !gb.cpu().halted() && gb.m_cycles() < 12_000 {
+        printer.step(&mut gb).unwrap();
+    }
+    check_received(&gb, &[0, 0, 0, 0, 0, 0, 0, 0, 0x81, 0]);
 }
 
 #[test]

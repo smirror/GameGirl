@@ -53,10 +53,10 @@ The [serial port](../src/serial.rs) shifts one bit every 128 CPU M-cycles on the
 
 [step_linked](../src/link.rs) shares pre-shift data between two machines. The [printer](../src/link/printer.rs) handles initialization, image data including RLE, print and status packets. `take_page()` returns a grayscale image. `Cartridge::set_camera_frame()` accepts 128×112 luminance samples; `rumble_on()` reports the MBC5 motor signal. [Capture and printing](../src/window/devices.rs) require explicit host options.
 
-### Link limitations
+### Link timing
 
-- `step_linked` schedules by CPU cycles. Base clocks drift when only one console runs at double speed. CGB fast serial mode is not implemented either.
-- `Step::serial_bit` carries only one bit per step. A long GDMA can span several shifts, so `--test-rom` can miss output and time out. See the [two synthetic comparisons](ja/TESTING.md#通信の制限を再現した条件).
+- `step_linked` compares elapsed time in half base M-cycles. The internal-clock endpoint determines the shift times, even at mixed CPU speeds. The separate CGB fast serial mode (SC.1) is not implemented.
+- During serial activity, GDMA yields between 16-byte blocks without resuming the CPU. This lets each `Step::serial_bit` report one edge. Older versions cannot load snapshots taken mid-GDMA. See the [regression checks](ja/TESTING.md#通信の回帰試験).
 
 ## Sound and accuracy limits
 

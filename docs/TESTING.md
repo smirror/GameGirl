@@ -12,7 +12,7 @@ cargo run -- --test-rom roms/serial/timer_irq.gb 6000
 cargo test --test serial_rom
 ```
 
-The [runner](../src/rom_test.rs) reconstructs bits on the outgoing line. Only `PASS\n` as the first five completed bytes succeeds. `FAIL\n`, unexpected signals, unsupported opcodes and timeouts report PC and elapsed CPU M-cycles. The budget is checked at instruction boundaries; a late pass fails. See [limitations during CGB DMA](ARCHITECTURE.md#link-limitations).
+The [runner](../src/rom_test.rs) reconstructs bits on the outgoing line. Only `PASS\n` as the first five completed bytes succeeds. `FAIL\n`, unexpected signals, unsupported opcodes and timeouts report PC and elapsed CPU M-cycles. The budget is checked after each `step()`; a late pass fails. [Link tests](../tests/link.rs) cover mixed CPU speeds and serial edges during long CGB DMA transfers.
 
 `timer_irq.gb` waits in HALT and checks a marker after RETI. Stopping the timer causes a timeout; changing only the marker produces `FAIL\n`. **Do not use `--test-rom` to grade blargg or mooneye.**
 

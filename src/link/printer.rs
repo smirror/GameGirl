@@ -44,7 +44,7 @@ impl Printer {
 
     /// Execute one console step with this printer connected.
     pub fn step(&mut self, gb: &mut GameBoy) -> Result<Step, UnsupportedOpcode> {
-        let step = gb.step_with_serial(self.port.output())?;
+        let step = gb.step_with_serial(self.port.output(), None)?;
         if let Some(bit) = step.serial_bit {
             if self.port.shift_in(bit) {
                 let reply = self.packet.receive(self.port.data(), &mut self.job);

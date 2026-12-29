@@ -6,7 +6,7 @@
 //! from the model and cartridge, never from untrusted lengths. No ROM, host
 //! paths, wall clock, external link peer or frontend state is serialized.
 
-use crate::cgb::{Cgb, ColorVideo, Palette};
+use crate::cgb::{Cgb, ColorVideo, DmaDestination, Palette};
 use crate::save::checksum;
 use crate::GameBoy;
 use std::io::{self, ErrorKind, Read};
@@ -270,6 +270,24 @@ impl State for std::collections::VecDeque<[i16; 2]> {
     }
 }
 
+// V1 used only bits 4..12 of this word. Mark a suspended GDMA in bit 15.
+// Older snapshots have it clear; older readers reject a suspended transfer
+// instead of silently resuming the CPU in the middle of a copy.
+impl State for DmaDestination {
+    fn encode(&self, out: &mut Vec<u8>) {
+        (self.offset | (u16::from(self.general) << 15)).encode(out);
+    }
+
+    fn decode(&mut self, input: &mut &[u8]) -> io::Result<()> {
+        let mut word = 0u16;
+        word.decode(input)?;
+        require(word & !0x9FF0 == 0, "invalid VRAM DMA destination")?;
+        self.offset = word & 0x1FF0;
+        self.general = word & 0x8000 != 0;
+        Ok(())
+    }
+}
+
 fields!(
     Cgb {
         key1,
@@ -279,7 +297,10 @@ fields!(
         destination,
         hdma5
     },
-    |c| c.key1 & !0x81 == 0 && c.svbk <= 7 && c.source & 15 == 0 && c.destination & !0x1FF0 == 0
+    |c| c.key1 & !0x81 == 0
+        && c.svbk <= 7
+        && c.source & 15 == 0
+        && (!c.destination.general || c.transferring())
 );
 fields!(Palette { index, data }, |p| p.index & 0x40 == 0);
 fields!(

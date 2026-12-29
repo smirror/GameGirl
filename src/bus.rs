@@ -10,7 +10,7 @@ use crate::timer::Timer;
 const WRAM_SIZE: usize = 0x2000;
 const IO_SIZE: usize = 0x80;
 const HRAM_SIZE: usize = 0x7F;
-pub(crate) const SERIAL_PERIOD_M: u64 = 128; // 4,194,304 T/s ÷ 8,192 bits/s ÷ 4 T/M
+const SERIAL_PERIOD_M: u64 = 128; // 4,194,304 T/s ÷ 8,192 bits/s ÷ 4 T/M
 
 pub struct Bus {
     cartridge: Cartridge,
@@ -137,6 +137,21 @@ impl Bus {
         true
     }
 
+    /// Shared cable epoch in half base M-cycles, including any speed switches.
+    pub(crate) fn link_time(&self) -> u128 {
+        let half = self.cgb.as_ref().is_some_and(|cgb| cgb.half_cycle);
+        u128::from(self.base_m_cycles) * 2 + u128::from(half)
+    }
+
+    pub(crate) fn next_serial_edge(&self) -> u128 {
+        let period = if self.cgb.as_ref().is_some_and(Cgb::double_speed) {
+            1
+        } else {
+            2
+        };
+        self.link_time() + u128::from(SERIAL_PERIOD_M - self.m_cycles % SERIAL_PERIOD_M) * period
+    }
+
     pub(crate) fn switch_speed(&mut self) -> bool {
         if !self.cgb.as_ref().is_some_and(|cgb| cgb.key1 & 1 != 0) {
             return false;
@@ -196,7 +211,7 @@ impl Bus {
     }
 
     fn advance(&mut self, tac_write: Option<u8>) {
-        let hdma = self.cgb.as_ref().is_some_and(Cgb::transferring) && !self.ppu.hblank();
+        let hdma = self.cgb.as_ref().is_some_and(Cgb::hblank_dma) && !self.ppu.hblank();
         self.tick(tac_write);
         if hdma && self.ppu.hblank() {
             self.transfer_blocks(1);
@@ -205,6 +220,14 @@ impl Bus {
 
     pub(crate) fn halt_wait(&mut self) {
         self.tick(None); // HALT pauses HBlank DMA, not the LCD or timer.
+    }
+
+    pub(crate) fn continue_gdma(&mut self) -> bool {
+        if !self.cgb.as_ref().is_some_and(Cgb::general_dma) {
+            return false;
+        }
+        self.transfer_blocks(1);
+        true
     }
 
     fn transfer_blocks(&mut self, count: u8) {
@@ -266,7 +289,15 @@ impl Bus {
         }
         // Start the free-running divider at our post-boot epoch. Its hardware
         // boot phase is not calibrated yet. Linked machines share this epoch.
-        if self.m_cycles.is_multiple_of(SERIAL_PERIOD_M) && self.serial.sample_clock() {
+        let edge =
+            if self.m_cycles.is_multiple_of(SERIAL_PERIOD_M) && self.serial.uses_internal_clock() {
+                Some(self.link_time())
+            } else {
+                self.serial
+                    .external_edge
+                    .filter(|&at| at <= self.link_time())
+            };
+        if edge.is_some_and(|at| self.serial.sample_clock(at)) {
             self.serial_bit = Some(self.serial.latched.data);
             if self.serial.shift_in(self.serial.input.data) {
                 self.interrupt_flags |= 1 << 3;
@@ -364,7 +395,14 @@ impl Bus {
             0xFF4D | 0xFF51..=0xFF55 | 0xFF70 => {
                 if let Some(cgb) = &mut self.cgb {
                     let blocks = cgb.write(addr, value, self.ppu.enabled(), self.ppu.hblank());
-                    self.transfer_blocks(blocks);
+                    // A whole GDMA can span eight serial edges. While the port
+                    // is active, yield after one 8-base-cycle block so the peer
+                    // can supply its next bit before the CPU resumes.
+                    self.transfer_blocks(if self.serial.active() {
+                        blocks.min(1)
+                    } else {
+                        blocks
+                    });
                 }
             }
             0xFF03..=0xFF7F => self.io_registers[io_index(addr)] = value,

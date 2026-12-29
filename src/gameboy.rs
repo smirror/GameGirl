@@ -18,7 +18,7 @@ pub struct Step {
     pub frame_ready: bool,
     /// SB when an internal-clock transfer was requested, not proof of completion.
     pub serial_start: Option<u8>,
-    /// Outgoing bit at the clock edge. A DMG bit period exceeds any instruction.
+    /// Outgoing bit at the clock edge. Long GDMA stalls yield between blocks.
     /// If both events occur, this bit precedes the new start.
     pub serial_bit: Option<bool>,
 }
@@ -89,19 +89,24 @@ impl GameBoy {
         self.bus.m_cycles
     }
 
-    /// Execute one instruction, service one interrupt, or wait one M-cycle
-    /// while halted. A failed decode consumes the opcode fetch but restores PC.
+    /// Execute one instruction, service one interrupt, wait while halted, or
+    /// advance a pending GDMA block without fetching another instruction.
+    /// A failed decode consumes the opcode fetch but restores PC.
     pub fn step(&mut self) -> Result<Step, UnsupportedOpcode> {
-        self.step_with_serial(Default::default())
+        self.step_with_serial(Default::default(), None)
     }
 
     pub(crate) fn step_with_serial(
         &mut self,
         input: crate::serial::Pins,
+        external_edge: Option<u128>,
     ) -> Result<Step, UnsupportedOpcode> {
         self.bus.serial.input = input;
+        self.bus.serial.external_edge = external_edge;
         let before = self.m_cycles();
-        self.cpu.step(&mut self.bus)?;
+        if !self.bus.continue_gdma() {
+            self.cpu.step(&mut self.bus)?;
+        }
         Ok(Step {
             m_cycles: self.m_cycles().wrapping_sub(before),
             frame_ready: std::mem::take(&mut self.bus.frame_ready),
