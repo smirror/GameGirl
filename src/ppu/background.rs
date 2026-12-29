@@ -6,7 +6,7 @@ impl Ppu {
     pub(super) fn draw_background_line(&mut self) -> [u8; SCREEN_WIDTH] {
         let mut colors = [0; SCREEN_WIDTH];
         let line = usize::from(self.line);
-        if self.lcdc & 1 == 0 {
+        if self.lcdc & 1 == 0 && self.color.is_none() {
             self.drawing[line].fill(0); // Disables both BG and Window on DMG.
             return colors;
         }
@@ -31,7 +31,11 @@ impl Ppu {
             } else {
                 0x1C00
             };
-            let id = self.vram[map + (y / 8) * 32 + x / 8];
+            let entry = map + (y / 8) * 32 + x / 8;
+            let id = self.vram[entry];
+            let flags = self.color.as_ref().map_or(0, |video| video.bank1[entry]);
+            let x = if flags & 0x20 != 0 { x ^ 7 } else { x };
+            let y = if flags & 0x40 != 0 { y ^ 7 } else { y };
             // LCDC.4 selects unsigned indices from $8000 or signed indices
             // relative to $9000. Both modes share the tiles at $8800-$8FFF.
             let tile = if self.lcdc & 0x10 != 0 {
@@ -39,8 +43,13 @@ impl Ppu {
             } else {
                 (256 + i16::from(id as i8)) as usize
             };
-            *color = self.tile_color(tile, x, y);
+            *color = self.tile_color(tile, x, y, flags);
             self.drawing[line][screen_x] = (self.bgp >> (*color * 2)) & 3;
+            if let Some(video) = &mut self.color {
+                video.drawing[line][screen_x] = video.bg.pixel(flags, *color);
+                // Preserve the unpaletted index and tile priority for OBJ mixing.
+                *color |= flags & 0x80;
+            }
         }
         // Only lines containing visible Window pixels consume a map row.
         if window {

@@ -5,7 +5,7 @@ const RAM_BANK: usize = 0x2000;
 
 /// Registers are separate from the header: the latter describes the board,
 /// not the two ROM windows and the RAM window currently wired to the CPU.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Mapper {
     banks: Banks,
     rom_mask: usize,
@@ -14,7 +14,7 @@ pub(super) struct Mapper {
     ram_enabled: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum Banks {
     Fixed,
     Mbc1 {
@@ -40,6 +40,97 @@ enum Banks {
         select: u8,
         camera: Box<Camera>,
     },
+}
+
+crate::state::fields!(Mapper { banks, ram_enabled, ram; hardware: rtc; skip: rom_mask }, |m|
+    !(matches!(m.banks, Banks::Fixed) && m.ram_enabled)
+        && (!matches!(m.banks, Banks::Mbc2 { .. }) || m.ram.iter().all(|&cell| cell <= 15))
+);
+
+// Board wiring (including MBC1M shift, rumble and RTC presence) is fixed
+// by the original cartridge. Restore only the mutable registers.
+impl crate::state::State for Banks {
+    fn encode(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::Fixed => {}
+            Self::Mbc1 {
+                low,
+                high,
+                advanced,
+                ..
+            } => {
+                low.encode(out);
+                high.encode(out);
+                advanced.encode(out);
+            }
+            Self::Mbc2 { rom } => rom.encode(out),
+            Self::Mbc3 { rom, select } => {
+                rom.encode(out);
+                select.encode(out);
+            }
+            Self::Mbc5 { rom, ram, motor } => {
+                rom.encode(out);
+                ram.encode(out);
+                if let Some(on) = motor {
+                    on.encode(out);
+                }
+            }
+            Self::Camera {
+                rom,
+                select,
+                camera,
+            } => {
+                rom.encode(out);
+                select.encode(out);
+                camera.encode(out);
+            }
+        }
+    }
+
+    fn decode(&mut self, input: &mut &[u8]) -> std::io::Result<()> {
+        let valid = match self {
+            Self::Fixed => true,
+            Self::Mbc1 {
+                low,
+                high,
+                advanced,
+                ..
+            } => {
+                low.decode(input)?;
+                high.decode(input)?;
+                advanced.decode(input)?;
+                (1..=31).contains(low) && *high < 4
+            }
+            Self::Mbc2 { rom } => {
+                rom.decode(input)?;
+                (1..=15).contains(rom)
+            }
+            Self::Mbc3 { rom, select } => {
+                rom.decode(input)?;
+                select.decode(input)?;
+                (1..=127).contains(rom)
+            }
+            Self::Mbc5 { rom, ram, motor } => {
+                rom.decode(input)?;
+                ram.decode(input)?;
+                if let Some(on) = motor {
+                    on.decode(input)?;
+                }
+                *rom <= 511 && *ram <= if motor.is_some() { 7 } else { 15 }
+            }
+            Self::Camera {
+                rom,
+                select,
+                camera,
+            } => {
+                rom.decode(input)?;
+                select.decode(input)?;
+                camera.decode(input)?;
+                *rom <= 63 && *select <= 31
+            }
+        };
+        crate::state::require(valid, "invalid mapper registers")
+    }
 }
 
 impl Mapper {

@@ -44,6 +44,25 @@ impl fmt::Display for UnsupportedOpcode {
 
 impl std::error::Error for UnsupportedOpcode {}
 
+crate::state::fields!(
+    Cpu {
+        pc,
+        sp,
+        a,
+        f,
+        regs,
+        ime,
+        enable_pending,
+        halted,
+        stopped,
+        halt_bug
+    },
+    |c| c.f & 0x0F == 0
+        && !(c.ime && c.enable_pending)
+        && !(c.halted && c.stopped)
+        && !(c.halt_bug && (c.halted || c.stopped))
+);
+
 impl Cpu {
     pub(crate) fn after_boot(header_checksum: u8) -> Self {
         // The last checksum addition in the DMG boot ROM determines H and C.
@@ -58,6 +77,15 @@ impl Cpu {
             halted: false,
             stopped: false,
             halt_bug: false,
+        }
+    }
+
+    pub(crate) fn after_cgb_boot() -> Self {
+        Self {
+            a: 0x11,
+            f: Z,
+            regs: [0, 0, 0xFF, 0x56, 0, 0x0D],
+            ..Self::after_boot(0)
         }
     }
 
@@ -195,6 +223,10 @@ impl Cpu {
     }
 
     fn stop(&mut self, bus: &mut Bus) {
+        if bus.switch_speed() {
+            self.pc = self.pc.wrapping_add(1);
+            return;
+        }
         // On DMG an enabled request makes STOP a one-byte instruction.
         // Otherwise the padding byte is skipped without another fetch cycle.
         let pending = bus.pending_interrupts() != 0;
@@ -226,7 +258,7 @@ impl Cpu {
                 return Ok(());
             }
         } else if self.halted {
-            bus.idle();
+            bus.halt_wait();
             return Ok(());
         }
 

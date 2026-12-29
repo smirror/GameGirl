@@ -191,13 +191,17 @@ mod tests {
             include_bytes!("../roms/serial/timer_irq.gb")
         );
         let mut gb = machine(rom);
+        // WRAM isn't initialized by the boot ROM. The ISR must be the first
+        // writer of the marker, regardless of the cell's power-on value.
+        let before = gb.bus().read8(0xC000);
+        assert_ne!(before, 0x42);
         while !gb.cpu().halted() && gb.m_cycles() < 100 {
             gb.step().unwrap();
         }
         assert!(gb.cpu().halted() && gb.cpu().ime());
         let resume = gb.cpu().pc;
         assert_eq!(resume, 0x213);
-        assert_eq!(gb.bus().read8(0xC000), 0);
+        assert_eq!(gb.bus().read8(0xC000), before);
         while gb.bus().read8(0xFF0F) & 4 == 0 && gb.m_cycles() < 100 {
             assert_eq!(gb.step().unwrap().m_cycles, 1);
             assert_eq!(gb.cpu().pc, resume);
@@ -224,10 +228,12 @@ mod tests {
         let mut rom = timer_fixture();
         rom[0x20E] &= !4; // Disable TAC without changing IE or the interrupt code.
         let mut gb = machine(rom);
+        let before = gb.bus().read8(0xC000);
+        assert_ne!(before, 0x42);
         assert_eq!(run(&mut gb, 6000), Err(Failure::Timeout));
         assert_eq!((gb.cpu().pc, gb.m_cycles()), (0x213, 6000));
         assert!(gb.cpu().halted());
-        assert_eq!(gb.bus().read8(0xC000), 0);
+        assert_eq!(gb.bus().read8(0xC000), before);
 
         let mut rom = timer_fixture();
         rom[0x51] = 0x41; // Returning from the ISR is necessary but not sufficient.

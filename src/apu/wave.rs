@@ -5,9 +5,20 @@ pub(super) struct Wave {
     ram: [u8; 16],
     position: u8,
     latch: u8,
-    remaining: u16,
+    pub(super) remaining: u16,
     fetching: bool,
 }
+
+crate::state::fields!(
+    Wave {
+        ram,
+        position,
+        latch,
+        remaining,
+        fetching
+    },
+    |w| w.position < 32 && w.remaining <= 2051
+);
 
 impl Wave {
     pub(super) fn power_off(&mut self) {

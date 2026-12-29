@@ -121,3 +121,115 @@ fn printer_returns_alive_then_checksum_status_and_accepts_a_fresh_init() {
     expected[18..20].copy_from_slice(&[0x81, 0x00]);
     check_received(&gb, &expected);
 }
+
+fn packet(command: u8, compression: u8, payload: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![0x88, 0x33, command, compression];
+    bytes.extend((payload.len() as u16).to_le_bytes());
+    bytes.extend_from_slice(payload);
+    let sum = bytes[2..].iter().map(|&v| u32::from(v)).sum::<u32>() as u16;
+    bytes.extend(sum.to_le_bytes());
+    bytes.extend([0, 0]);
+    bytes
+}
+
+fn exchange(printer: &mut Printer, packets: &[(Vec<u8>, u8)]) {
+    let mut wire = Vec::new();
+    let mut replies = Vec::new();
+    for (bytes, status) in packets {
+        wire.extend_from_slice(bytes);
+        replies.resize(wire.len() - 2, 0);
+        replies.extend([0x81, *status]);
+    }
+    let mut gb = diagnostic(&wire, INTERNAL);
+    while !gb.cpu().halted() && gb.m_cycles() < wire.len() as u64 * 1100 {
+        printer.step(&mut gb).unwrap();
+    }
+    check_received(&gb, &replies);
+}
+
+#[test]
+fn printer_decodes_literal_and_repeat_runs_and_maps_the_print_palette() {
+    // Literal first scanline, 14 solid bytes, then 129+129+46 blank bytes.
+    let row = [1, 0x55, 0x33, 0x8C, 255, 0xFF, 0, 0xFF, 0, 0xAC, 0];
+    let mut printer = Printer::default();
+    exchange(
+        &mut printer,
+        &[
+            (packet(1, 0, &[]), 0),
+            (packet(4, 1, &row), 0),
+            (packet(15, 0, &[]), 8),
+            (packet(4, 0, &[]), 8),
+            (packet(2, 0, &[1, 0x13, 0x1B, 0x40]), 8),
+            (packet(15, 0, &[]), 6),
+            (packet(15, 0, &[]), 4),
+            (packet(1, 0, &[]), 0),
+            // A second job cannot overwrite the pending image.
+            (packet(4, 1, &row), 0),
+            (packet(4, 0, &[]), 8),
+            (packet(2, 0, &[1, 0, 0xE4, 0x40]), 0x10),
+        ],
+    );
+    let page = printer.take_page().unwrap();
+    assert_eq!((page.width, page.height), (160, 8));
+    assert_eq!(&page.luma[..8], &[0, 85, 170, 255, 0, 85, 170, 255]);
+    assert_eq!(
+        &page.luma[160..169],
+        &[255, 255, 255, 255, 255, 255, 255, 255, 0]
+    );
+    assert!(printer.take_page().is_none());
+}
+
+#[test]
+fn printer_rejects_invalid_packets_without_mutating_or_printing_partial_data() {
+    let mut printer = Printer::default();
+    let print = packet(2, 0, &[1, 0, 0xE4, 0x40]);
+    let mut bad_print = print.clone();
+    bad_print[10] ^= 1;
+    let mut bad_sum = packet(4, 0, &[0]);
+    bad_sum[6] ^= 1;
+    exchange(
+        &mut printer,
+        &[
+            (packet(4, 0, &[0x80]), 0),
+            (packet(4, 0, &[]), 0x10), // incomplete tile row
+            (bad_sum, 1),
+            (packet(4, 2, &[0]), 0x10),
+            (packet(4, 1, &[0x80, 5, 0x80]), 0x10), // missing repeat value
+            (packet(4, 1, &[2, 1, 2]), 0x10),       // short literal
+            (packet(4, 1, &[0xFF; 10]), 0x10),      // expands to 645 bytes
+            (packet(4, 0, &[0; 319]), 8),
+            (print.clone(), 0x10), // missing EOF
+            (packet(4, 0, &[]), 8),
+            (bad_print, 1),
+            (packet(2, 0, &[1, 0, 0xE4]), 0x10),
+            (packet(2, 0, &[1, 0, 0xE4, 0x80]), 0x10),
+            (packet(2, 0, &[0, 0, 0xE4, 0x40]), 8), // feed only
+            (packet(15, 0, &[1]), 0x10),
+        ],
+    );
+    assert!(printer.take_page().is_none());
+    exchange(&mut printer, &[(print, 8)]);
+    let page = printer.take_page().unwrap();
+    assert_eq!(page.luma[0], 170);
+    assert!(page.luma[1..].iter().all(|&p| p == 255));
+}
+
+#[test]
+fn printer_bounds_packets_and_total_image_size_and_resynchronizes() {
+    let mut printer = Printer::default();
+    let mut oversized = [0xFF; 641];
+    oversized[4..14].copy_from_slice(&packet(1, 0, &[])); // embedded magic
+    let band = packet(4, 1, &[0xFE, 0xFF].repeat(5)); // 5 x 128 bytes
+    let mut packets = vec![(packet(4, 0, &oversized), 0x10), (band.clone(), 0)];
+    packets.extend(vec![(band.clone(), 8); 11]);
+    packets.extend([
+        (band, 0x10), // 13 bands would exceed 8 KiB
+        (packet(4, 1, &[0xFE, 255, 0xFE, 255, 0xBE, 255]), 8),
+        (packet(4, 0, &[]), 8),
+        (packet(2, 0, &[1, 0, 0xE4, 0x40]), 8),
+    ]);
+    exchange(&mut printer, &packets);
+    let page = printer.take_page().unwrap();
+    assert_eq!((page.width, page.height), (160, 200));
+    assert!(page.luma.iter().all(|&p| p == 0));
+}

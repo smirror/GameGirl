@@ -192,6 +192,26 @@ fn mooneye_reg_f_reports_a_real_verdict() {
 }
 
 #[test]
+fn mooneye_ppu_lcd_startup_reads() {
+    check_mooneye("ppu/lcdon_timing-GS");
+}
+
+#[test]
+fn mooneye_ppu_lcd_startup_writes() {
+    check_mooneye("ppu/lcdon_write_timing-GS");
+}
+
+#[test]
+fn mooneye_ppu_lyc_power_edges() {
+    check_mooneye("ppu/stat_lyc_onoff");
+}
+
+#[test]
+fn mooneye_ppu_vblank_stat() {
+    check_mooneye("ppu/vblank_stat_intr-GS");
+}
+
+#[test]
 fn mooneye_ppu_hblank_scroll() {
     check_mooneye("ppu/hblank_ly_scx_timing-GS");
 }

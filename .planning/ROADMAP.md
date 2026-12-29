@@ -38,9 +38,19 @@
 | セーブ | [バッテリー RAM と MBC3 の時計](../src/save.rs)を保存し、[別プロセスでの復元](../tests/save.rs)を検証済み。 |
 | 音声 | APU の矩形波 2 系統、波形、ノイズを [dmg_sound](../tests/dmg_sound.rs) で検証し、[CoreAudio 出力](../docs/ja/TESTING.md#実デバイスの出力確認)を確認済み。 |
 
-CGB 固有のメモリバンク、パレット、倍速動作は DMG の回帰テストが安定してから扱う。
+CGB 固有のメモリバンク、パレット、倍速動作は [Phase 14](#phase-14-cgb-hardware) で取り扱う。
 
 </details>
+
+## v1.4 — ゲームの選択・操作・再開と実機接続
+
+- [x] **Phase 12: LCD startup** — 初回走査線と STAT の修正。
+- [x] **Phase 13: DMG games** — DMG 実ゲームの検証。
+- [x] **Phase 14: CGB hardware** — カラー表示、メモリ制御、倍速。
+- [x] **Phase 15: Save states** — 中断・復元。
+- [x] **Phase 16: Input mapping** — ゲームパッドと設定。
+- [x] **Phase 17: Desktop launcher** — GUI から選択・操作・再開。
+- [ ] **Phase 18: Physical devices** — ゲームパッド・カメラ・プリンタ。
 
 ## 各段階の完了条件
 
@@ -161,3 +171,84 @@ CGB 固有のメモリバンク、パレット、倍速動作は DMG の回帰�
 **Success Criteria**:
 1. blargg `dmg_sound/rom_singles` 01〜12 が結果署名 DE B0 61 と終了コード 00 を返す。
 2. 独自のテスト信号で左右のミックスと消音、実デバイスへの出力・終了を確認する。
+
+### Phase 12: LCD startup
+
+**Goal**: DMG の LCD 再起動と STAT を修正する。
+
+**Depends on**: Phase 11
+
+**Requirements**: [LCD-12]
+
+**Success Criteria**:
+1. `lcdon_timing-GS`、`lcdon_write_timing-GS`、`stat_lyc_onoff`、`vblank_stat_intr-GS` の 4242/4242/4242 を終了位置で 0305/080D/1522 に改善する。
+2. PPU 全 12 本、画素照合、メモリアクセス試験を通す。
+
+### Phase 13: DMG games
+
+**Goal**: 実ゲームの動作を確認する。
+
+**Depends on**: Phase 12
+
+**Requirements**: [GAME-13]
+
+**Success Criteria**:
+1. 版と操作を記録した利用可能な DMG ゲームで、開始・入力による変化・継続プレイを確認し、再現した不具合は回帰試験にする。
+
+### Phase 14: CGB hardware
+
+**Goal**: CGB で起動しカラー表示と操作を行う。
+
+**Depends on**: Phase 12
+
+**Requirements**: [CGB-14]
+
+**Success Criteria**:
+1. 機種判定、VRAM/WRAM、属性と色・優先度、GDMA/HDMA、KEY1 倍速と PPU・タイマーの時間比を試験する。
+2. CGB 実ゲームのカラー画面と操作を確認し DMG の試験を維持する。
+
+### Phase 15: Save states
+
+**Goal**: その時点の本体状態から再開する。
+
+**Depends on**: Phase 14
+
+**Requirements**: [STATE-15]
+
+**Success Criteria**:
+1. 両機種のゲームを別プロセスで復元し、同一操作後の本体状態と表示を照合する。
+2. 破損・非対応版・別 ROM を拒否し現在の状態やバッテリーセーブを破壊しない。
+
+### Phase 16: Input mapping
+
+**Goal**: ゲームパッドとキーボードの割り当てを保存・復元する。
+
+**Depends on**: Phase 11
+
+**Requirements**: [INPUT-16]
+
+**Success Criteria**:
+1. 8 ボタン、同時入力、解放、フォーカス喪失、切断と再接続、設定変更・不正設定からの復帰を試験する。
+
+### Phase 17: Desktop launcher
+
+**Goal**: GUI で起動・切替・再開する。
+
+**Depends on**: Phase 15, Phase 16
+
+**Requirements**: [GUI-17]
+
+**Success Criteria**:
+1. Mac 上の通常起動でファイル選択、キャンセル、不正入力からの復帰、DMG/CGB の切替、保存・復元・終了を確認し、CLI も維持する。
+
+### Phase 18: Physical devices
+
+**Goal**: 本体を実デバイスと接続する。
+
+**Depends on**: Phase 16
+
+**Requirements**: [DEVICE-18]
+
+**Success Criteria**:
+1. 振動対応ゲームパッドの入力、振動・停止を確認する。
+2. 対象と許可を確認した実カメラの映像をカートリッジ経由で表示し、診断 ROM 由来の画像を実プリンタで試し刷りする。模擬試験とは区別する。

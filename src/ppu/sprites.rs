@@ -7,13 +7,28 @@ pub(super) struct LineSprites {
     height: u8,
 }
 
+crate::state::fields!(
+    LineSprites {
+        entries,
+        len,
+        height
+    },
+    |s| s.len <= s.entries.len() && (matches!(s.height, 8 | 16) || (s.height == 0 && s.len == 0))
+);
+
 impl LineSprites {
+    pub(super) fn valid_for(&self, line: u8) -> bool {
+        self.entries[..self.len]
+            .iter()
+            .all(|entry| (line + 16).wrapping_sub(entry[0]) < self.height)
+    }
+
     /// Each object fetch takes six dots. Only the first object to interrupt
     /// a given background or Window tile also waits for the fetcher to yield.
     pub(super) fn fetch_dots(&self, scx: u8, window: Option<i16>) -> u16 {
         let mut dots = 0;
         let mut previous = None;
-        for &[_, x, _, _] in &self.entries[..self.len] {
+        for &[_, x, _, _] in &self.x_order()[..self.len] {
             if x >= 168 {
                 break; // Sorted; remaining objects never trigger a fetch.
             }
@@ -44,8 +59,13 @@ impl LineSprites {
                 }
             }
         }
-        // DMG chooses smaller X first, then earlier OAM order for equal X.
-        self.entries[..self.len].sort_by_key(|entry| entry[1]);
+    }
+
+    // Fetches follow X even when native CGB display priority follows OAM.
+    fn x_order(&self) -> [[u8; 4]; 10] {
+        let mut entries = self.entries;
+        entries[..self.len].sort_by_key(|entry| entry[1]);
+        entries
     }
 }
 
@@ -53,7 +73,12 @@ impl Ppu {
     pub(super) fn draw_sprites(&mut self, background: &[u8; SCREEN_WIDTH]) {
         let mut claimed = [false; SCREEN_WIDTH];
         let height = self.sprites.height;
-        for &[y, x, tile, flags] in &self.sprites.entries[..self.sprites.len] {
+        let entries = if self.color.as_ref().is_some_and(|video| video.opri == 0) {
+            self.sprites.entries
+        } else {
+            self.sprites.x_order()
+        };
+        for &[y, x, tile, flags] in &entries[..self.sprites.len] {
             let mut row = self.line + 16 - y;
             if flags & 0x40 != 0 {
                 row = height - 1 - row;
@@ -72,15 +97,20 @@ impl Ppu {
                     continue;
                 }
                 let u = if flags & 0x20 == 0 { col } else { 7 - col };
-                let color = self.tile_color(usize::from(tile), u, usize::from(row));
+                let color = self.tile_color(usize::from(tile), u, usize::from(row), flags);
                 if color == 0 {
                     continue;
                 }
                 // Resolve OBJ vs OBJ first. A winner behind a nonzero BG or
                 // Window pixel still prevents lower-priority objects showing.
                 claimed[screen_x] = true;
-                if flags & 0x80 == 0 || background[screen_x] == 0 {
-                    self.drawing[usize::from(self.line)][screen_x] = (palette >> (color * 2)) & 3;
+                let bg = background[screen_x];
+                if self.lcdc & 1 == 0 || bg & 3 == 0 || (flags | bg) & 0x80 == 0 {
+                    let line = usize::from(self.line);
+                    self.drawing[line][screen_x] = (palette >> (color * 2)) & 3;
+                    if let Some(video) = &mut self.color {
+                        video.drawing[line][screen_x] = video.obj.pixel(flags, color);
+                    }
                 }
             }
         }

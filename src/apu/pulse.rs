@@ -7,6 +7,24 @@ pub(super) struct Pulse {
     position: u8,
 }
 
+crate::state::fields!(
+    Pulse {
+        envelope,
+        remaining,
+        position
+    },
+    |p| p.remaining <= 2048 && p.position < 8
+);
+crate::state::fields!(
+    Sweep {
+        shadow,
+        remaining,
+        enabled,
+        negated
+    },
+    |s| s.shadow <= 0x7FF && s.remaining <= 8 && (!s.enabled || s.remaining != 0)
+);
+
 impl Pulse {
     pub(super) fn trigger(&mut self, channel: &Channel) {
         // Retrigger reloads the period, but not the duty sequencer phase.

@@ -12,7 +12,7 @@ use wave::Wave;
 /// Number of stereo frames produced per second of emulated time.
 pub const AUDIO_SAMPLE_RATE: u32 = 48_000;
 const M_CYCLES_PER_SECOND: u32 = 1_048_576;
-const BUFFER_FRAMES: usize = 4096;
+pub(crate) const BUFFER_FRAMES: usize = 4096;
 
 // Unconnected and write-only bits are pulled high on reads. Each channel
 // occupies five addresses, including the unused NR20 and NR40 slots.
@@ -37,6 +37,50 @@ pub(crate) struct Apu {
     sample_phase: u32,
     output: VecDeque<[i16; 2]>,
 }
+
+crate::state::fields!(
+    Apu {
+        powered,
+        next_step,
+        channels,
+        pulses,
+        sweep,
+        wave,
+        noise,
+        volume,
+        routing,
+        sample_phase,
+        output
+    },
+    |a| a.next_step < 8
+        && a.sample_phase < M_CYCLES_PER_SECOND
+        && a.channels.iter().enumerate().all(|(i, ch)| {
+            let dac = if i == 2 {
+                ch.regs[0] & 0x80 != 0
+            } else {
+                ch.regs[2] & 0xF8 != 0
+            };
+            ch.length <= max_length(i) && (!ch.active || (a.powered && dac))
+        })
+        && (!a.channels[2].active || a.wave.remaining != 0)
+        && (!a.channels[3].active || a.noise.remaining != 0)
+);
+crate::state::fields!(Channel {
+    regs,
+    length,
+    active
+});
+crate::state::fields!(Envelope { level, remaining }, |e| (0..=15)
+    .contains(&e.level)
+    && e.remaining <= 7);
+crate::state::fields!(
+    Noise {
+        envelope,
+        lfsr,
+        remaining
+    },
+    |n| n.lfsr <= 0x7FFF && n.remaining <= Noise::period(0xFF)
+);
 
 impl Apu {
     pub(crate) fn after_boot() -> Self {

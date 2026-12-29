@@ -11,52 +11,39 @@ use std::process::ExitCode;
 use game_girl::cartridge::{load_cartridge_file, Cartridge, CartridgeHeader};
 use game_girl::GameBoy;
 
-enum Mode {
-    Inspect,
-    Test(u64),
-    Window { limit: Option<u64>, audio: bool },
-}
-
 fn main() -> ExitCode {
     let mut args = env::args();
     let program = args.next().unwrap_or_else(|| "game_girl".to_string());
 
-    let mut args: Vec<_> = args.collect();
-    let audio =
-        matches!(args.as_slice(), [flag, option, ..] if flag == "--window" && option == "--audio");
-    if audio {
-        args.remove(1);
-    }
-    let (file_path, mode) = match args.as_slice() {
-        [path] if !matches!(path.as_str(), "--test-rom" | "--window") => (path, Mode::Inspect),
-        [flag, path, rest @ ..]
-            if matches!(flag.as_str(), "--test-rom" | "--window") && rest.len() <= 1 =>
-        {
-            let limit = match rest.first().map(|count| count.parse::<u64>()) {
-                None => None,
-                Some(Ok(n)) if n > 0 => Some(n),
-                _ => {
-                    let unit = if flag == "--window" {
-                        "Frame"
-                    } else {
-                        "M-cycle"
-                    };
-                    eprintln!("{unit} limit must be a positive integer");
+    let args: Vec<_> = args.collect();
+    let (file_path, limit) = match args.as_slice() {
+        [flag, rest @ ..] if matches!(flag.as_str(), "--window" | "--gui") => {
+            return match run_window(flag == "--gui", rest) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        [path] if path != "--test-rom" => (path, None),
+        [flag, path, rest @ ..] if flag == "--test-rom" && rest.len() <= 1 => {
+            let limit = match positive_limit(rest.first(), "M-cycle") {
+                Ok(n) => n.unwrap_or(1_000_000),
+                Err(e) => {
+                    eprintln!("{e}");
                     return ExitCode::FAILURE;
                 }
             };
-            let mode = if flag == "--window" {
-                Mode::Window { limit, audio }
-            } else {
-                Mode::Test(limit.unwrap_or(1_000_000))
-            };
-            (path, mode)
+            (path, Some(limit))
         }
         _ => {
             eprintln!("Usage: {program} <rom.gb|rom.gbc>");
             eprintln!("       {program} --test-rom <rom.gb> [max-m-cycles]");
+            eprintln!("       {program} --window [--audio] [--controls FILE] [--resume] [--save-state] <rom.gb> [max-frames]");
+            eprintln!("       {program} --window (--camera NAME | --printer QUEUE) <diagnostic.gb> [max-frames]");
             eprintln!(
-                "       {program} --window [--audio] <rom.gb> [max-frames] (feature: window)"
+                "       {program} --gui [--audio] [--controls FILE] [directory] (feature: window)"
             );
             return ExitCode::FAILURE;
         }
@@ -67,54 +54,112 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    match mode {
-        Mode::Inspect => inspect(file_path),
-        Mode::Test(limit) => run_test_rom(file_path, limit),
-        Mode::Window { limit, audio } => match run_window(file_path, limit, audio) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("{error}");
-                ExitCode::FAILURE
+    match limit {
+        None => inspect(file_path),
+        Some(n) => run_test_rom(file_path, n),
+    }
+}
+
+fn positive_limit(arg: Option<&String>, unit: &str) -> Result<Option<u64>, String> {
+    arg.map(|s| {
+        s.parse()
+            .ok()
+            .filter(|&n| n > 0)
+            .ok_or_else(|| format!("{unit} limit must be a positive integer"))
+    })
+    .transpose()
+}
+
+fn run_window(gui: bool, args: &[String]) -> Result<(), String> {
+    let mut options = Desktop::default();
+    let mut rest = args;
+    while let [flag, tail @ ..] = rest {
+        rest = match flag.as_str() {
+            "--audio" => {
+                options.audio = true;
+                tail
             }
-        },
+            "--resume" if !gui => {
+                options.resume = true;
+                tail
+            }
+            "--save-state" if !gui => {
+                options.save = true;
+                tail
+            }
+            "--controls" | "--camera" | "--printer" => {
+                let [value, remaining @ ..] = tail else {
+                    return Err(format!("{flag} requires a value"));
+                };
+                if value.is_empty() || value.starts_with('-') {
+                    return Err(format!("Invalid {flag} value"));
+                }
+                match flag.as_str() {
+                    "--controls" => options.controls = Some(Path::new(value)),
+                    "--camera" | "--printer"
+                        if options.camera.is_some() || options.printer.is_some() =>
+                    {
+                        return Err("Select only one device per run".into())
+                    }
+                    "--camera" if !gui => options.camera = Some(value),
+                    "--printer" if !gui => options.printer = Some(value),
+                    _ => return Err(format!("{flag} needs a single --window ROM")),
+                }
+                remaining
+            }
+            _ if flag.starts_with("--") => return Err(format!("Unknown option: {flag}")),
+            _ => break,
+        };
     }
-}
-
-#[cfg(feature = "window")]
-fn run_window(path: &str, limit: Option<u64>, audio: bool) -> Result<(), String> {
-    use game_girl::save::BatterySave;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    let now = || {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|time| time.as_secs())
-            .map_err(|e| format!("RTC clock unavailable: {e}"))
+    if options.resume {
+        options.check_restore()?;
+    }
+    let path = match (gui, rest) {
+        (true, []) => Path::new("."),
+        (true, [dir]) => Path::new(dir),
+        (false, [file, limit @ ..]) if limit.len() <= 1 => {
+            options.limit = positive_limit(limit.first(), "Frame")?;
+            if !is_supported_rom_path(file) {
+                return Err("File must be a .gb or .gbc file".into());
+            }
+            Path::new(file)
+        }
+        _ => return Err("Usage: --gui [directory] or --window <rom.gb> [max-frames]".into()),
     };
-    let mut cartridge = load_cartridge_file(path).map_err(|error| error.to_string())?;
-    // Keep GameGirl's versioned saves separate from raw .sav files and
-    // distinguish same-stem .gb and .gbc files. Never save on a failed run.
-    let save_path = format!("{path}.ggsav");
-    let battery = if cartridge.has_battery() {
-        Some(
-            BatterySave::load(&save_path, &mut cartridge, now()?)
-                .map_err(|e| format!("could not load '{save_path}': {e}"))?,
+    #[cfg(feature = "window")]
+    {
+        window::run(path, gui, options)
+    }
+    #[cfg(not(feature = "window"))]
+    {
+        let _ = (options, path);
+        Err(
+            "Window support is disabled. Run: cargo run --release --features window -- --gui"
+                .into(),
         )
-    } else {
-        None
-    };
-    let mut gb = GameBoy::new(cartridge);
-    window::run(&mut gb, limit, audio)?;
-    if let Some(mut save) = battery {
-        save.flush(gb.bus().cartridge(), now()?)
-            .map_err(|e| format!("could not save '{save_path}': {e}"))?;
     }
-    Ok(())
 }
 
-#[cfg(not(feature = "window"))]
-fn run_window(_path: &str, _limit: Option<u64>, _audio: bool) -> Result<(), String> {
-    Err("Window support is disabled. Run: cargo run --release --features window -- --window <rom.gb>".into())
+#[derive(Default)]
+struct Desktop<'a> {
+    audio: bool,
+    controls: Option<&'a Path>,
+    camera: Option<&'a str>,
+    printer: Option<&'a str>,
+    resume: bool,
+    save: bool,
+    limit: Option<u64>,
+}
+
+impl Desktop<'_> {
+    // A snapshot has no matching host printer transfer or camera session.
+    // The same rule must apply to --resume and in-window load shortcuts.
+    fn check_restore(&self) -> Result<(), String> {
+        if self.camera.is_some() || self.printer.is_some() {
+            return Err("Cannot restore a state during device diagnostics".into());
+        }
+        Ok(())
+    }
 }
 
 fn inspect(file_path: &str) -> ExitCode {

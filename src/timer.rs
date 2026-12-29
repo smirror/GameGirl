@@ -15,6 +15,39 @@ enum Reload {
     Reloading,
 }
 
+crate::state::fields!(
+    Timer {
+        divider,
+        tima,
+        tma,
+        tac,
+        reload
+    },
+    |t| t.divider & 3 == 0 && t.tac <= 7
+);
+
+impl crate::state::State for Reload {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.push(match self {
+            Self::Idle => 0,
+            Self::Overflow => 1,
+            Self::Reloading => 2,
+        });
+    }
+
+    fn decode(&mut self, input: &mut &[u8]) -> std::io::Result<()> {
+        let mut value = 0u8;
+        value.decode(input)?;
+        *self = match value {
+            0 => Self::Idle,
+            1 => Self::Overflow,
+            2 => Self::Reloading,
+            _ => return Err(crate::state::invalid("invalid timer reload phase")),
+        };
+        Ok(())
+    }
+}
+
 impl Timer {
     pub(crate) fn after_boot() -> Self {
         Self {

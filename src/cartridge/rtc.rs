@@ -6,13 +6,26 @@ const HALT: u8 = 0x40;
 const CARRY: u8 = 0x80;
 
 /// Only the live counter and divider survive power loss, not the latch circuit.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct Rtc {
     live: [u8; 5],
     latched: Option<[u8; 5]>,
     armed: bool,
     divider: u32,
 }
+
+crate::state::fields!(
+    Rtc {
+        live,
+        latched,
+        armed,
+        divider
+    },
+    |r| r.divider < SECOND
+        && std::iter::once(&r.live)
+            .chain(r.latched.iter())
+            .all(|regs| regs.iter().zip(MASKS).all(|(b, mask)| b & !mask == 0))
+);
 
 impl Rtc {
     pub(super) fn latch(&mut self, value: u8) {

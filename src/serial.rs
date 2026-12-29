@@ -27,6 +27,23 @@ pub(crate) struct Serial {
     bits_shifted: u8,
 }
 
+crate::state::fields!(Pins { data, clock });
+crate::state::fields!(
+    Serial {
+        input,
+        latched,
+        data,
+        control,
+        bits_shifted
+    },
+    |s| s.control & !(ACTIVE | INTERNAL_CLOCK) == 0
+        && if s.control & ACTIVE == 0 {
+            matches!(s.bits_shifted, 0 | 8)
+        } else {
+            s.bits_shifted < 8
+        }
+);
+
 impl Serial {
     pub(crate) fn data(&self) -> u8 {
         self.data

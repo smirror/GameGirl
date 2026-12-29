@@ -17,6 +17,8 @@ pub(crate) struct Joypad {
     pressed: u8,
 }
 
+crate::state::fields!(Joypad { select, pressed }, |pad| pad.select & !0x30 == 0);
+
 impl Joypad {
     pub(crate) fn read(&self) -> u8 {
         let mut low = 0x0F;

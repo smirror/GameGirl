@@ -1,6 +1,7 @@
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 mod camera;
 mod mapper;
@@ -20,19 +21,22 @@ const RAM_SIZE_OFFSET: usize = 0x0149;
 const HEADER_CHECKSUM_OFFSET: usize = 0x014D;
 const GLOBAL_CHECKSUM_RANGE: Range<usize> = 0x014E..0x0150;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Cartridge {
-    rom: Vec<u8>,
+    // Transactional state loads can stage the machine without copying the ROM.
+    rom: Arc<Vec<u8>>,
     mapper: Mapper,
     pub header: CartridgeHeader,
 }
+
+crate::state::fields!(Cartridge { mapper; skip: rom, header });
 
 impl Cartridge {
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, CartridgeError> {
         let header = CartridgeHeader::parse(&bytes)?;
         let mapper = Mapper::new(&header, &bytes)?;
         Ok(Self {
-            rom: bytes,
+            rom: Arc::new(bytes),
             mapper,
             header,
         })

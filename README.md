@@ -1,6 +1,14 @@
 # GameGirl
 
-Rust で作る初代 Game Boy（DMG）エミュレータです。ROM-only・MBC1・MBC2・MBC3・MBC5 とカメラのカートリッジに対応します。背景・Window・スプライトを 160×144 の 4 階調で描画し、8 ボタンの入力とステレオ音声を扱います。
+Rust で作る Game Boy（DMG）と Game Boy Color（CGB）のエミュレータです。ROM-only・MBC1・MBC2・MBC3・MBC5 とカメラのカートリッジに対応し、160×144 の画面、8 ボタン入力とステレオ音声を扱います。
+
+## ゲームを選んで遊ぶ
+
+```sh
+cargo run --release --features window -- --gui ./roms
+```
+
+上下で選び、Enter で開きます。F1 で一覧、F5 でステート保存、F8 で再開します。Esc は一覧のキャンセルまたは終了です。[操作方法・ゲームパッド設定・実ゲームでの検証と制限](docs/ja/PLAY.md)を参照してください。
 
 ## Hello World を表示する
 
@@ -36,7 +44,7 @@ cargo run --release --features window -- --window --audio path/to/game.gb
 
 バッテリー付き ROM は、ウィンドウ起動時に ROM と同じ場所の `game.gb.ggsav` を読み、正常終了時に保存します。書き込み可能な場所で実行し、Esc またはウィンドウを閉じて終了してください。破損や別 ROM のデータを検出した場合は上書きせず停止します。他のエミュレータの `.sav` は読み書きしません。ヘッダー表示と `--test-rom` ではセーブを行いません。
 
-[MBC3 の時計・通信・周辺機器・音声の検証手順](docs/ja/TESTING.md#dmg-の互換性と周辺機器)も参照してください。2 台の接続、プリンタ初期化、固定画像でのカメラ入力、振動信号の取得はライブラリ API です。実カメラの撮影・印刷・モーターの駆動は行いません。
+[時計・通信・音声の検証手順](docs/ja/TESTING.md#dmg-の互換性と周辺機器)と[実機を使う診断](docs/ja/PLAY.md#実機を使う診断)も参照してください。対応パッドは ROM の振動命令に反応します。撮影・印刷には個別の `--window` オプションと対象の指定が必要です。
 
 ## 画面なしで試す
 

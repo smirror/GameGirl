@@ -4,13 +4,25 @@ const TILE_BYTES: usize = WIDTH * HEIGHT / 4;
 
 /// Fixed input substitutes for the analog sensor (gain, optics and edge filters).
 /// Conversion to 2bpp and capture timing still belong to the cartridge.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Camera {
     registers: [u8; 0x36],
     frame: [u8; WIDTH * HEIGHT],
     tiles: [u8; TILE_BYTES],
     remaining: u32,
 }
+
+crate::state::fields!(
+    Camera {
+        registers,
+        frame,
+        tiles,
+        remaining
+    },
+    |c| c.registers[0] <= 7
+        && (!c.busy() || c.remaining != 0)
+        && c.remaining <= 32_446 + 512 + 16 * u32::from(u16::MAX)
+);
 
 impl Default for Camera {
     fn default() -> Self {

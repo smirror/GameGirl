@@ -131,7 +131,7 @@ fn read_existing(path: &Path, length: usize) -> io::Result<Option<Vec<u8>>> {
 }
 
 // Stable FNV-1a for accidental corruption and wrong-game detection, not authentication.
-fn checksum(bytes: &[u8]) -> [u8; 8] {
+pub(crate) fn checksum(bytes: &[u8]) -> [u8; 8] {
     bytes
         .iter()
         .fold(0xcbf29ce484222325_u64, |hash, &b| {

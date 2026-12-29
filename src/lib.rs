@@ -1,6 +1,7 @@
 mod apu;
 pub mod bus;
 pub mod cartridge;
+mod cgb;
 pub mod cpu;
 mod dma;
 mod gameboy;
@@ -9,9 +10,11 @@ pub mod link;
 mod ppu;
 pub mod save;
 mod serial;
+pub mod state;
 mod timer;
 
 pub use apu::AUDIO_SAMPLE_RATE;
+pub use cgb::ColorFrame;
 pub use gameboy::{GameBoy, Step};
 pub use joypad::Button;
 pub use ppu::{Frame, FRAME_M_CYCLES, SCREEN_HEIGHT, SCREEN_WIDTH};

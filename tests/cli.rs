@@ -104,6 +104,85 @@ fn window_audio_and_battery_survive_restart_without_touching_raw_saves() {
     assert_eq!(fs::read(raw).unwrap(), b"other emulator");
 }
 
+#[cfg(feature = "window")]
+#[test]
+fn snapshots_and_controls_survive_restarts_and_reject_invalid_files_in_place() {
+    struct Directory(PathBuf);
+    impl Drop for Directory {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+    let path = temp_path("snapshots");
+    fs::create_dir(&path).unwrap();
+    let dir = Directory(path);
+    let mut bytes = rom_only_bytes();
+    bytes[0x100..0x102].copy_from_slice(&[0x18, 0xFE]);
+    bytes[0x147] = 0x13;
+    bytes[0x149] = 2;
+    let rom = dir.0.join("test.gb");
+    fs::write(&rom, &bytes).unwrap();
+    let slot = dir.0.join("test.gb.ggstate");
+    let save = dir.0.join("test.gb.ggsav");
+    let controls = dir.0.join("controls.txt");
+    let run = |flag: &str, ok: bool| {
+        let output = Command::new(cli_path())
+            .current_dir(&dir.0)
+            .env("SDL_VIDEODRIVER", "dummy")
+            .env("SDL_RENDER_DRIVER", "software")
+            .args([
+                "--window",
+                "--controls",
+                "controls.txt",
+                flag,
+                "test.gb",
+                "2",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.success(), ok, "{output:?}");
+        String::from_utf8(output.stderr).unwrap()
+    };
+    run("--save-state", true);
+    let original = fs::read(&slot).unwrap();
+    let edited = fs::read_to_string(&controls)
+        .unwrap()
+        .replace("A = Z, a", "A = Space, y");
+    assert!(edited.contains("A = Space, y"));
+    fs::write(&controls, &edited).unwrap();
+    assert!(!run("--resume", true).contains("using defaults"));
+    assert_eq!(fs::read_to_string(&controls).unwrap(), edited);
+    fs::write(&controls, "bad binding").unwrap();
+    assert!(run("--resume", true).contains("using defaults"));
+    assert_eq!(fs::read_to_string(&controls).unwrap(), "bad binding");
+    fs::write(&controls, &edited).unwrap();
+    assert!(!run("--resume", true).contains("using defaults"));
+    assert!(fs::read(&slot).unwrap() == original);
+    let battery = fs::read(&save).unwrap();
+    let mut newer = original.clone();
+    newer[7] += 1;
+    let mut corrupt = original.clone();
+    corrupt[200] ^= 1;
+    bytes[0x7FFF] ^= 1;
+    let other =
+        game_girl::GameBoy::new(game_girl::cartridge::Cartridge::from_bytes(bytes).unwrap())
+            .save_state()
+            .unwrap();
+    for (bad, why) in [
+        (newer, "unsupported version"),
+        (corrupt, "checksum mismatch"),
+        (other, "different ROM"),
+    ] {
+        fs::write(&slot, &bad).unwrap();
+        for flag in ["--resume", "--save-state"] {
+            assert!(run(flag, false).contains(why));
+            assert!(fs::read(&slot).unwrap() == bad);
+            assert!(fs::read(&save).unwrap() == battery);
+            assert!(!dir.0.join("test.gb.ggstate.tmp").exists());
+        }
+    }
+}
+
 fn temp_path(file_name: &str) -> PathBuf {
     let suffix = SystemTime::now()
         .duration_since(UNIX_EPOCH)

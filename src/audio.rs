@@ -47,6 +47,10 @@ impl Output {
         Ok(())
     }
 
+    pub(crate) fn reset(&mut self) {
+        self.queue.clear();
+    }
+
     pub(crate) fn finish(self) -> Result<(), String> {
         // The last queued block may still be in the driver's callback buffer.
         // Fail explicitly rather than hanging the CLI on a detached device.

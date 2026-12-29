@@ -1,9 +1,18 @@
+mod browser;
+mod devices;
+mod input;
+mod session;
+
+use browser::Browser;
+use input::Input;
+use session::Session;
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use game_girl::{Button, Frame, GameBoy, FRAME_M_CYCLES, SCREEN_HEIGHT, SCREEN_WIDTH};
+use game_girl::{GameBoy, FRAME_M_CYCLES, SCREEN_HEIGHT, SCREEN_WIDTH};
 use sdl2::event::{Event, WindowEvent};
-use sdl2::keyboard::Keycode;
+use sdl2::keyboard::{Keycode, Mod};
 use sdl2::pixels::PixelFormatEnum;
 use sdl2::render::{Canvas, RenderTarget, ScaleMode, Texture, TextureCreator};
 
@@ -34,75 +43,86 @@ fn screen_texture<T>(creator: &TextureCreator<T>) -> Result<Texture<'_>, String>
 fn draw<T: RenderTarget>(
     canvas: &mut Canvas<T>,
     texture: &mut Texture<'_>,
-    frame: &Frame,
+    gb: &GameBoy,
 ) -> Result<(), String> {
     texture.with_lock(None, |pixels, pitch| {
-        for (row, shades) in pixels.chunks_exact_mut(pitch).zip(frame) {
+        for (y, row) in pixels
+            .chunks_exact_mut(pitch)
+            .take(SCREEN_HEIGHT)
+            .enumerate()
+        {
             let (rgb, _) = row.as_chunks_mut::<3>();
-            for (pixel, &shade) in rgb.iter_mut().zip(shades) {
-                *pixel = PALETTE[usize::from(shade)];
+            if let Some(colors) = gb.color_frame() {
+                for (pixel, &color) in rgb.iter_mut().zip(&colors[y]) {
+                    *pixel = [0, 5, 10].map(|shift| {
+                        let c = ((color >> shift) & 31u16) as u8;
+                        (c << 3) | (c >> 2)
+                    });
+                }
+            } else {
+                for (pixel, &shade) in rgb.iter_mut().zip(&gb.frame()[y]) {
+                    *pixel = PALETTE[usize::from(shade)];
+                }
             }
         }
     })?;
-    canvas.copy(texture, None, None)
+    canvas.copy(texture, None, sdl2::rect::Rect::new(0, 0, WIDTH, HEIGHT))
 }
 
-const BINDINGS: [(Keycode, Button); 8] = [
-    (Keycode::Right, Button::Right),
-    (Keycode::Left, Button::Left),
-    (Keycode::Up, Button::Up),
-    (Keycode::Down, Button::Down),
-    (Keycode::Z, Button::A),
-    (Keycode::X, Button::B),
-    (Keycode::Backspace, Button::Select),
-    (Keycode::Return, Button::Start),
-];
+fn switch(active: &mut Option<Session>, path: &Path) -> Result<(), String> {
+    if active.as_ref().is_some_and(|game| game.path == path) {
+        return Ok(());
+    }
+    let next = Session::open(path, None)?;
+    if let Some(previous) = active {
+        previous.flush()?;
+    }
+    *active = Some(next);
+    Ok(())
+}
 
-// Return true only when the frontend should close.
-fn handle_event(gb: &mut GameBoy, event: Event) -> bool {
-    let (key, down) = match event {
-        Event::Quit { .. }
-        | Event::Window {
-            win_event: WindowEvent::Close,
-            ..
-        }
-        | Event::KeyDown {
-            keycode: Some(Keycode::Escape),
-            ..
-        } => return true,
-        Event::Window {
-            win_event: WindowEvent::FocusLost,
-            ..
-        } => {
-            for (_, button) in BINDINGS {
-                gb.set_button(button, false);
-            }
-            return false;
-        }
+fn shortcut(event: &Event) -> Option<Keycode> {
+    match event {
         Event::KeyDown {
-            keycode: Some(key),
+            keycode,
+            keymod,
             repeat: false,
             ..
-        } => (key, true),
-        Event::KeyUp {
-            keycode: Some(key), ..
-        } => (key, false),
-        _ => return false,
-    };
-    if let Some(&(_, button)) = BINDINGS.iter().find(|(k, _)| *k == key) {
-        gb.set_button(button, down);
+        } => {
+            let command =
+                keymod.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD | Mod::LGUIMOD | Mod::RGUIMOD);
+            match (*keycode, command) {
+                (Some(Keycode::O), true) => Some(Keycode::F1),
+                (Some(Keycode::S), true) => Some(Keycode::F5),
+                (Some(Keycode::L), true) => Some(Keycode::F8),
+                _ => *keycode,
+            }
+        }
+        _ => None,
     }
-    false
 }
 
-pub fn run(gb: &mut GameBoy, limit: Option<u64>, audio: bool) -> Result<(), String> {
+pub fn run(path: &Path, gui: bool, options: crate::Desktop<'_>) -> Result<(), String> {
+    let mut printer = options.printer.map(devices::PrintJob::new).transpose()?;
+    let mut browser = gui.then(|| Browser::open(path)).transpose()?;
+    let mut active = if gui {
+        None
+    } else {
+        let mut game = Session::open(path, options.camera)?;
+        if options.resume {
+            game.restore()?;
+        }
+        Some(game)
+    };
     let sdl = sdl2::init()?;
-    let mut output = audio
+    let mut input = Input::new(&sdl, options.controls)?;
+    let mut output = options
+        .audio
         .then(|| crate::audio::Output::open(&sdl))
         .transpose()?;
     let video = sdl.video()?;
     let window = video
-        .window("GameGirl", WIDTH, HEIGHT)
+        .window("GameGirl", WIDTH, HEIGHT + if gui { 48 } else { 0 })
         .position_centered()
         .build()
         .map_err(|e| e.to_string())?;
@@ -112,22 +132,123 @@ pub fn run(gb: &mut GameBoy, limit: Option<u64>, audio: bool) -> Result<(), Stri
     let mut events = sdl.event_pump()?;
     let period = Duration::from_secs_f64(FRAME_M_CYCLES as f64 / DMG_M_CYCLES_PER_SECOND);
     let mut deadline = Instant::now();
-    let mut target = gb.m_cycles();
-    for _ in 0..limit.unwrap_or(u64::MAX) {
-        if events.poll_iter().any(|event| handle_event(gb, event)) {
-            break;
+    let mut target = active.as_ref().map_or(0, |s| s.gb.base_m_cycles());
+    let mut title = active.as_ref().map_or_else(String::new, Session::title);
+    let mut shown = String::new();
+    'app: for _ in 0..options.limit.unwrap_or(u64::MAX) {
+        if let Some(game) = &mut active {
+            input.begin_period(&mut game.gb);
         }
-        // Deadlines are cumulative so the final instruction's extra cycles
-        // count towards the next period. Don't wait for LY when LCDC is off.
-        target += FRAME_M_CYCLES;
-        while gb.m_cycles() < target {
-            gb.step()
-                .map_err(|error| format!("{error} after {} M-cycles", gb.m_cycles()))?;
+        for event in events.poll_iter() {
+            if matches!(
+                event,
+                Event::Quit { .. }
+                    | Event::Window {
+                        win_event: WindowEvent::Close,
+                        ..
+                    }
+            ) {
+                break 'app;
+            }
+            if let Some(menu) = &mut browser {
+                input.device_event(&event);
+                if shortcut(&event) == Some(Keycode::Escape) {
+                    let Some(game) = &active else {
+                        break 'app;
+                    };
+                    title = game.title();
+                    browser = None;
+                    eprintln!("Library: cancelled");
+                } else if let Some(file) = menu.event(event) {
+                    match switch(&mut active, &file) {
+                        Ok(()) => {
+                            if let Some(game) = &active {
+                                target = game.gb.base_m_cycles();
+                                title = game.title();
+                                eprintln!("Library: playing {title}");
+                            }
+                            browser = None;
+                        }
+                        Err(e) => {
+                            eprintln!("Library: {e}");
+                            menu.error = Some(e);
+                        }
+                    }
+                }
+                continue;
+            }
+            let Some(game) = &mut active else { continue };
+            let action =
+                shortcut(&event).or_else(|| gui.then(|| browser::toolbar_click(&event)).flatten());
+            match action {
+                Some(Keycode::F1) if gui => {
+                    input.release(&mut game.gb);
+                    browser = Some(Browser::open(game.path.parent().unwrap_or(path))?);
+                }
+                Some(key @ (Keycode::F5 | Keycode::F8)) => {
+                    let notice = if key == Keycode::F5 {
+                        game.snapshot().map(|()| "State saved")
+                    } else {
+                        options
+                            .check_restore()
+                            .and_then(|()| game.restore())
+                            .map(|()| {
+                                input.release(&mut game.gb);
+                                if let Some(output) = &mut output {
+                                    output.reset();
+                                }
+                                target = game.gb.base_m_cycles();
+                                "State restored"
+                            })
+                    };
+                    title = format!(
+                        "{}  |  {}",
+                        game.title(),
+                        notice.unwrap_or_else(|e| {
+                            eprintln!("{e}");
+                            "State error"
+                        })
+                    );
+                    eprintln!("{title}");
+                }
+                _ => {
+                    if input.event(&mut game.gb, event) {
+                        break 'app;
+                    }
+                }
+            }
         }
-        if let Some(output) = &mut output {
-            output.submit(gb)?;
+        if let Some(menu) = &browser {
+            title = menu.title();
+            menu.draw(&mut canvas)?;
+        } else if let Some(game) = &mut active {
+            let gb = &mut game.gb;
+            // Pace by the LCD's base clock, not the current CGB CPU speed.
+            target += FRAME_M_CYCLES;
+            while gb.base_m_cycles() < target {
+                if let Some(job) = &mut printer {
+                    job.step(gb)?;
+                } else {
+                    gb.step()
+                        .map_err(|error| format!("{error} after {} M-cycles", gb.m_cycles()))?;
+                }
+            }
+            input.update_rumble(gb);
+            if let Some(output) = &mut output {
+                output.submit(gb)?;
+            }
+            draw(&mut canvas, &mut texture, gb)?;
+            if gui {
+                browser::toolbar(&mut canvas)?;
+            }
         }
-        draw(&mut canvas, &mut texture, gb.frame())?;
+        if title != shown {
+            canvas
+                .window_mut()
+                .set_title(&title)
+                .map_err(|e| e.to_string())?;
+            shown.clone_from(&title);
+        }
         canvas.present();
         deadline += period;
         let now = Instant::now();
@@ -136,8 +257,17 @@ pub fn run(gb: &mut GameBoy, limit: Option<u64>, audio: bool) -> Result<(), Stri
         }
         thread::sleep(deadline.saturating_duration_since(now));
     }
+    if let Some(game) = &mut active {
+        input.release(&mut game.gb);
+    }
     if let Some(output) = output {
         output.finish()?;
+    }
+    if let Some(mut game) = active {
+        if options.save {
+            game.snapshot()?;
+        }
+        game.flush()?;
     }
     Ok(())
 }
@@ -158,7 +288,7 @@ mod tests {
         let mut canvas = surface.into_canvas().unwrap();
         let creator = canvas.texture_creator();
         let mut texture = screen_texture(&creator).unwrap();
-        draw(&mut canvas, &mut texture, gb.frame()).unwrap();
+        draw(&mut canvas, &mut texture, &gb).unwrap();
         let actual = canvas.read_pixels(None, PixelFormatEnum::RGB24).unwrap();
         let expected = include_bytes!("../tests/fixtures/hello-world.pgm")
             .strip_prefix(b"P5\n160 144\n255\n")
@@ -175,6 +305,8 @@ mod tests {
 
     #[test]
     fn keyboard_events_reach_the_rom_and_focus_loss_releases_every_key() {
+        let mut input = Input::for_test();
+        let mut handle_event = |gb: &mut GameBoy, event| input.event(gb, event);
         let mut gb = GameBoy::new(load_cartridge_file("roms/joypad/joypad.gb").unwrap());
         let advance = |gb: &mut GameBoy, periods| {
             let target = gb.m_cycles() + FRAME_M_CYCLES * periods;
@@ -227,7 +359,50 @@ mod tests {
     }
 
     #[test]
+    fn device_sessions_reject_restore_even_without_the_resume_flag() {
+        let mut options = crate::Desktop::default();
+        assert!(options.check_restore().is_ok());
+        options.printer = Some("TestQueue");
+        assert!(options.check_restore().is_err());
+        options.printer = None;
+        options.camera = Some("TestCamera");
+        assert!(options.check_restore().is_err());
+    }
+
+    #[test]
+    fn tap_between_polls_reaches_one_frame_then_releases() {
+        let mut gb = GameBoy::new(load_cartridge_file("roms/joypad/joypad.gb").unwrap());
+        let mut input = Input::for_test();
+        input.begin_period(&mut gb);
+        for event in [
+            Event::KeyDown {
+                timestamp: 0,
+                window_id: 0,
+                keycode: Some(Keycode::Z),
+                scancode: None,
+                keymod: Mod::NOMOD,
+                repeat: false,
+            },
+            Event::KeyUp {
+                timestamp: 1,
+                window_id: 0,
+                keycode: Some(Keycode::Z),
+                scancode: None,
+                keymod: Mod::NOMOD,
+                repeat: false,
+            },
+        ] {
+            input.event(&mut gb, event);
+        }
+        assert_eq!(gb.bus().read8(0xFF00) & 1, 0);
+        input.begin_period(&mut gb);
+        assert_eq!(gb.bus().read8(0xFF00) & 1, 1);
+    }
+
+    #[test]
     fn quit_and_escape_close_the_view() {
+        let mut input = Input::for_test();
+        let mut handle_event = |gb: &mut GameBoy, event| input.event(gb, event);
         let mut gb = GameBoy::new(load_cartridge_file("roms/hello-world/hello-world.gb").unwrap());
         assert!(handle_event(&mut gb, Event::Quit { timestamp: 0 }));
         assert!(handle_event(

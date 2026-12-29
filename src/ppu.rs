@@ -1,5 +1,7 @@
-//! DMG scanlines with fetch delays calculated at the end of OAM search.
+//! DMG and CGB scanlines with fetch delays calculated at the end of OAM search.
 //! The CPU observes the resulting dot boundaries at M-cycle granularity.
+
+use crate::cgb::{ColorFrame, ColorVideo};
 
 mod background;
 mod sprites;
@@ -15,7 +17,8 @@ pub(crate) const VBLANK: u8 = 1 << 0;
 const STAT: u8 = 1 << 1;
 const DOTS_PER_LINE: u16 = 456;
 const VISIBLE_LINES: u8 = SCREEN_HEIGHT as u8;
-const BASE_HBLANK: u16 = 80 + 172;
+const OAM_DOTS: u16 = 80;
+const TRANSFER_DOTS: u16 = 172;
 const LINES_PER_FRAME: u8 = 154;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -28,6 +31,7 @@ enum Mode {
 
 pub(crate) struct Ppu {
     vram: [u8; 0x2000],
+    color: Option<ColorVideo>,
     oam: [u8; 0xA0],
     lcdc: u8,
     scy: u8,
@@ -44,16 +48,32 @@ pub(crate) struct Ppu {
     blank_first_frame: bool,
     stat_enable: u8,
     stat_line: bool,
+    coincidence: bool,
     lyc: u8,
     line: u8,
     dot: u16,
     hblank_dot: u16,
 }
 
+crate::state::fields!(Ppu {
+    vram, oam, lcdc, scy, scx, bgp, obp, wx, wy, window_triggered, window_line,
+    sprites, drawing, displayed, blank_first_frame, stat_enable, stat_line,
+    coincidence, lyc, line, dot, hblank_dot; hardware: color
+}, |p| p.line < LINES_PER_FRAME && p.dot.is_multiple_of(4)
+    && p.dot < if p.startup_line() { DOTS_PER_LINE - 4 } else { DOTS_PER_LINE }
+    && (250..=375).contains(&p.hblank_dot) && p.stat_enable & !0x78 == 0
+    && (p.enabled() || (p.line == 0 && p.dot == 0))
+    && p.window_line <= VISIBLE_LINES
+    && ((p.line == 0 && p.dot == 0) || p.window_line <= p.line + 1)
+    && (p.line >= VISIBLE_LINES || p.dot < p.transfer_start() || p.sprites.valid_for(p.line))
+    && p.drawing.iter().chain(p.displayed.iter()).flatten().all(|&pixel| pixel < 4)
+);
+
 impl Ppu {
     pub(crate) fn after_boot() -> Self {
         Self {
             vram: [0; 0x2000],
+            color: None,
             oam: [0; 0xA0],
             lcdc: 0x91,
             scy: 0,
@@ -70,10 +90,11 @@ impl Ppu {
             blank_first_frame: false,
             stat_enable: 0,
             stat_line: false,
+            coincidence: true,
             lyc: 0,
             line: 0,
             dot: 0,
-            hblank_dot: BASE_HBLANK,
+            hblank_dot: OAM_DOTS + TRANSFER_DOTS,
         }
     }
 
@@ -81,7 +102,22 @@ impl Ppu {
         &self.displayed
     }
 
-    fn enabled(&self) -> bool {
+    pub(crate) fn after_cgb_boot() -> Self {
+        Self {
+            color: Some(ColorVideo::after_boot()),
+            ..Self::after_boot()
+        }
+    }
+
+    pub(crate) fn color_frame(&self) -> Option<&ColorFrame> {
+        self.color.as_ref().map(|video| video.displayed.as_ref())
+    }
+
+    pub(crate) fn hblank(&self) -> bool {
+        self.enabled() && self.line < VISIBLE_LINES && self.dot >= self.hblank_dot
+    }
+
+    pub(crate) fn enabled(&self) -> bool {
         self.lcdc & 0x80 != 0
     }
 
@@ -94,6 +130,21 @@ impl Ppu {
         }
     }
 
+    // DMG skips the first OAM scan after LCD enable. The first line is
+    // one M-cycle short, but the fetcher starts two dots late relative
+    // to that shortened line (mooneye lcdon_timing-GS).
+    fn startup_line(&self) -> bool {
+        self.blank_first_frame && self.line == 0
+    }
+
+    fn transfer_start(&self) -> u16 {
+        if self.startup_line() {
+            OAM_DOTS - 4 + 2
+        } else {
+            OAM_DOTS
+        }
+    }
+
     fn mode(&self) -> Mode {
         self.mode_at(self.dot)
     }
@@ -103,8 +154,12 @@ impl Ppu {
             Mode::HBlank
         } else if self.line >= VISIBLE_LINES {
             Mode::VBlank
-        } else if dot < 80 {
-            Mode::OamScan
+        } else if dot < self.transfer_start() {
+            if self.startup_line() {
+                Mode::HBlank
+            } else {
+                Mode::OamScan
+            }
         } else if dot < self.hblank_dot {
             Mode::Transfer
         } else {
@@ -113,7 +168,10 @@ impl Ppu {
     }
 
     fn window_origin(&self) -> Option<i16> {
-        (self.window_triggered && self.lcdc & 0x21 == 0x21 && self.wx <= 166)
+        (self.window_triggered
+            && self.lcdc & 0x20 != 0
+            && (self.color.is_some() || self.lcdc & 1 != 0)
+            && self.wx <= 166)
             .then_some(i16::from(self.wx) - 7)
     }
 
@@ -121,7 +179,7 @@ impl Ppu {
         // The initial coarse tile may have up to seven pixels to discard.
         // Starting the Window restarts the fetcher, costing another six dots.
         let window = self.window_origin();
-        let mut end = BASE_HBLANK + u16::from(self.scx & 7);
+        let mut end = self.transfer_start() + TRANSFER_DOTS + u16::from(self.scx & 7);
         if window.is_some() {
             end += 6;
         }
@@ -134,14 +192,27 @@ impl Ppu {
     // All enabled sources drive a *single* IRQ line. A new source taking
     // over from an active one must not generate a second rising edge.
     fn update_stat(&mut self) -> u8 {
+        if !self.enabled() {
+            // Stopping the comparator freezes STAT.2 and its contribution
+            // to an already high IRQ line, even though LY resets to zero.
+            self.stat_line &= self.coincidence && self.stat_enable & 0x40 != 0;
+            return 0;
+        }
+        self.coincidence = self.ly() == self.lyc;
         let mode_source = match self.mode() {
+            // The initial mode bits are zero, but no HBlank has begun.
+            Mode::HBlank if self.startup_line() && self.dot < self.transfer_start() => 0,
             Mode::HBlank => 0x08,
+            // DMG pulses the OAM source at VBlank entry, without showing mode 2.
+            Mode::VBlank if self.line == VISIBLE_LINES && self.dot == 0 && self.color.is_none() => {
+                0x10 | 0x20
+            }
             Mode::VBlank => 0x10,
             Mode::OamScan => 0x20,
             Mode::Transfer => 0,
         };
-        let coincidence = self.ly() == self.lyc && self.stat_enable & 0x40 != 0;
-        let active = self.enabled() && (self.stat_enable & mode_source != 0 || coincidence);
+        let active = self.stat_enable & mode_source != 0
+            || (self.coincidence && self.stat_enable & 0x40 != 0);
         let rising = active && !self.stat_line;
         self.stat_line = active;
         if rising {
@@ -167,7 +238,8 @@ impl Ppu {
         }
         self.dot += 4;
         if self.line < VISIBLE_LINES {
-            if self.dot == 80 {
+            let start = self.transfer_start();
+            if self.dot >= start && self.dot - 4 < start {
                 self.sprites.scan(&self.oam, self.line, self.lcdc);
                 self.hblank_dot = self.transfer_end();
             } else if self.dot >= self.hblank_dot && self.dot - 4 < self.hblank_dot {
@@ -177,7 +249,12 @@ impl Ppu {
                 }
             }
         }
-        if self.dot == DOTS_PER_LINE {
+        let line_dots = if self.startup_line() {
+            DOTS_PER_LINE - 4
+        } else {
+            DOTS_PER_LINE
+        };
+        if self.dot == line_dots {
             self.dot = 0;
             self.line = (self.line + 1) % LINES_PER_FRAME;
             if self.line == VISIBLE_LINES {
@@ -185,6 +262,9 @@ impl Ppu {
                     self.blank_first_frame = false;
                 } else {
                     std::mem::swap(&mut self.displayed, &mut self.drawing);
+                    if let Some(video) = &mut self.color {
+                        std::mem::swap(&mut video.displayed, &mut video.drawing);
+                    }
                 }
                 requests |= VBLANK;
             }
@@ -192,11 +272,19 @@ impl Ppu {
         requests | self.update_stat()
     }
 
-    /// OAM data and the STAT mode bits are sampled in the final dot of
-    /// the read cycle, before a coincident mode change. The IRQ line and
-    /// debugger reads instead see the new state at the cycle boundary.
+    /// STAT samples the last dot before a mode change. At the end of a
+    /// visible line LY has advanced but neither line compares equal yet.
     pub(crate) fn sample_read(&self, addr: u16) -> u8 {
-        self.read_in_mode(addr, self.mode_at(self.dot.saturating_sub(1)))
+        if addr == 0xFF41 && self.dot == 0 && (1..=VISIBLE_LINES).contains(&self.line) {
+            return 0x80 | self.stat_enable | Mode::HBlank as u8;
+        }
+        // Reads lock as soon as the PPU claims a port, but only reopen
+        // after the last dot of transfer has passed.
+        let mut mode = self.mode_at(self.dot.saturating_sub(1));
+        if addr != 0xFF41 && self.mode() == Mode::Transfer {
+            mode = Mode::Transfer;
+        }
+        self.read_in_mode(addr, mode)
     }
 
     pub(crate) fn read(&self, addr: u16) -> u8 {
@@ -205,12 +293,14 @@ impl Ppu {
 
     fn read_in_mode(&self, addr: u16, mode: Mode) -> u8 {
         match addr {
-            0x8000..=0x9FFF if mode != Mode::Transfer => self.vram[usize::from(addr - 0x8000)],
+            0x8000..=0x9FFF if mode != Mode::Transfer => {
+                self.vram_bank(self.vbk())[usize::from(addr - 0x8000)]
+            }
             0xFE00..=0xFE9F if matches!(mode, Mode::HBlank | Mode::VBlank) => {
                 self.oam[usize::from(addr - 0xFE00)]
             }
             0xFF40 => self.lcdc,
-            0xFF41 => 0x80 | self.stat_enable | (u8::from(self.ly() == self.lyc) << 2) | mode as u8,
+            0xFF41 => 0x80 | self.stat_enable | (u8::from(self.coincidence) << 2) | mode as u8,
             0xFF42 => self.scy,
             0xFF43 => self.scx,
             0xFF44 => self.ly(),
@@ -220,6 +310,10 @@ impl Ppu {
             0xFF49 => self.obp[1],
             0xFF4A => self.wy,
             0xFF4B => self.wx,
+            0xFF4F | 0xFF68..=0xFF6C => self
+                .color
+                .as_ref()
+                .map_or(0xFF, |video| video.read(addr, mode == Mode::Transfer)),
             _ => 0xFF,
         }
     }
@@ -229,24 +323,55 @@ impl Ppu {
         self.oam[usize::from(offset)] = value;
     }
 
-    // Both BG/Window and OBJ store a row as two bitplanes, MSB first.
-    fn tile_color(&self, tile: usize, x: usize, y: usize) -> u8 {
-        let offset = tile * 16 + (y % 8) * 2;
-        let bit = 7 - x % 8;
-        ((self.vram[offset] >> bit) & 1) | (((self.vram[offset + 1] >> bit) & 1) << 1)
+    fn vbk(&self) -> u8 {
+        self.color.as_ref().map_or(0, |video| video.vbk)
     }
 
-    fn oam_accessible(&self) -> bool {
-        matches!(self.mode(), Mode::HBlank | Mode::VBlank)
+    fn vram_bank(&self, bank: u8) -> &[u8; 0x2000] {
+        match &self.color {
+            Some(video) if bank & 1 != 0 => &video.bank1,
+            _ => &self.vram,
+        }
+    }
+
+    pub(crate) fn write_vram(&mut self, offset: u16, value: u8) {
+        let bank = match &mut self.color {
+            Some(video) if video.vbk != 0 => &mut *video.bank1,
+            _ => &mut self.vram,
+        };
+        bank[usize::from(offset)] = value;
+    }
+
+    // Both BG/Window and OBJ store a row as two bitplanes, MSB first.
+    fn tile_color(&self, tile: usize, x: usize, y: usize, flags: u8) -> u8 {
+        let vram = self.vram_bank(flags >> 3);
+        let offset = tile * 16 + (y % 8) * 2;
+        let bit = 7 - x % 8;
+        ((vram[offset] >> bit) & 1) | (((vram[offset + 1] >> bit) & 1) << 1)
+    }
+
+    /// A CPU write can complete on the handover into OAM search or from
+    /// OAM search to transfer, even though reads are already blocked.
+    pub(crate) fn sample_write(&mut self, addr: u16, value: u8) -> u8 {
+        let mode = if self.dot == 0 || self.dot == self.transfer_start() {
+            Mode::HBlank
+        } else {
+            self.mode_at(self.dot - 1)
+        };
+        self.write_in_mode(addr, value, mode)
     }
 
     pub(crate) fn write(&mut self, addr: u16, value: u8) -> u8 {
+        self.write_in_mode(addr, value, self.mode())
+    }
+
+    fn write_in_mode(&mut self, addr: u16, value: u8, mode: Mode) -> u8 {
         match addr {
-            0x8000..=0x9FFF if self.mode() != Mode::Transfer => {
-                self.vram[usize::from(addr - 0x8000)] = value;
+            0x8000..=0x9FFF if mode != Mode::Transfer => {
+                self.write_vram(addr - 0x8000, value);
                 return 0;
             }
-            0xFE00..=0xFE9F if self.oam_accessible() => {
+            0xFE00..=0xFE9F if matches!(mode, Mode::HBlank | Mode::VBlank) => {
                 self.oam[usize::from(addr - 0xFE00)] = value;
                 return 0;
             }
@@ -256,7 +381,10 @@ impl Ppu {
                     self.line = 0;
                     self.displayed.fill([0; SCREEN_WIDTH]);
                     // DMG keeps the display blank for the first scan after restart.
-                    self.blank_first_frame = true;
+                    self.blank_first_frame = self.color.is_none();
+                    if let Some(video) = &mut self.color {
+                        video.displayed.fill([0x7FFF; SCREEN_WIDTH]);
+                    }
                 }
                 self.lcdc = value;
             }
@@ -269,6 +397,12 @@ impl Ppu {
             0xFF49 => self.obp[1] = value,
             0xFF4A => self.wy = value,
             0xFF4B => self.wx = value,
+            0xFF4F | 0xFF68..=0xFF6C => {
+                if let Some(video) = &mut self.color {
+                    video.write(addr, value, mode == Mode::Transfer);
+                }
+                return 0;
+            }
             _ => return 0, // Blocked memory access or read-only LY.
         }
         self.update_stat()
@@ -316,8 +450,8 @@ mod tests {
             (0, 167, &[0, 168], 263), // left-hidden fetch, no right fetch
             (5, 87, &[8, 88], 280),   // Window has its own alignment
         ] {
+            // Use a regular scanline, not the shortened LCD startup line.
             let mut ppu = Ppu::after_boot();
-            ppu.write(0xFF40, 0);
             ppu.write(0xFF43, scx);
             ppu.write(0xFF4B, wx);
             for (i, &x) in objects.iter().enumerate() {
@@ -363,13 +497,45 @@ mod tests {
         for _ in 0..(114 * 154) {
             assert_eq!(ppu.tick(), 0);
         }
-        assert_eq!((ppu.read(0xFF44), ppu.read(0xFF41)), (0, 0xFC));
-        assert_eq!(ppu.write(0xFF40, 0x80), STAT);
-        assert_eq!(ppu.read(0xFF41) & 3, 2);
+        assert_eq!((ppu.read(0xFF44), ppu.read(0xFF41)), (0, 0xF8));
+        assert_eq!(ppu.write(0xFF40, 0x80), STAT); // LY=LYC again.
+        assert_eq!(ppu.read(0xFF41), 0xFC);
         for _ in 0..63 {
             ppu.tick();
         }
         assert_eq!((ppu.read(0x9FFF), ppu.read(0xFE9F)), (0xAB, 0xCD));
+    }
+
+    #[test]
+    fn lcd_restart_only_requests_stat_for_a_new_coincidence() {
+        for matched in [false, true] {
+            for matches_after in [false, true] {
+                let mut ppu = Ppu::after_boot();
+                ppu.write(0xFF45, u8::from(!matched));
+                ppu.write(0xFF41, 0x40);
+                assert_eq!(ppu.write(0xFF40, 0), 0);
+                assert_eq!(ppu.write(0xFF45, u8::from(!matches_after)), 0);
+                assert_eq!(ppu.read(0xFF41) & 4 != 0, matched);
+                let expected = if !matched && matches_after { STAT } else { 0 };
+                assert_eq!(ppu.write(0xFF40, 0x80), expected);
+                assert_eq!(ppu.read(0xFF41) & 4 != 0, matches_after);
+                assert_eq!(ppu.tick(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn vblank_oam_pulse_shares_the_stat_edge_detector() {
+        for (sources, request) in [(0x20, STAT), (0x30, STAT), (0x28, 0)] {
+            let mut ppu = Ppu::after_boot();
+            ppu.line = VISIBLE_LINES - 1;
+            ppu.dot = DOTS_PER_LINE - 4;
+            ppu.write(0xFF41, sources);
+            assert_eq!(ppu.tick(), VBLANK | request);
+            assert_eq!(ppu.read(0xFF41) & 3, 1);
+            assert_eq!(ppu.tick(), 0);
+            assert_eq!(ppu.stat_line, sources & 0x10 != 0);
+        }
     }
 
     #[test]

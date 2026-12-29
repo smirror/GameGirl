@@ -6,6 +6,17 @@ pub(crate) struct OamDma {
     next: Option<u16>,
 }
 
+crate::state::fields!(
+    OamDma {
+        page,
+        pending,
+        next
+    },
+    |d| d
+        .next
+        .is_none_or(|addr| addr < 0xE000 && (addr as u8) < 0xA0)
+);
+
 impl OamDma {
     pub(crate) fn after_boot() -> Self {
         Self {

@@ -16,7 +16,7 @@ CLI ── ヘッダー表示 ──► CartridgeHeader / Cartridge
 
 - [main.rs](../../src/main.rs) は拡張子と引数を検査します。通常はヘッダーを表示し、未対応の種別でも種別コードを確認できます。`--test-rom` では `load_cartridge_file` で読み込んだ `Cartridge` を `GameBoy::new` に渡します。
 - [cartridge.rs](../../src/cartridge.rs) はバイト列とヘッダーを所有します。短い入力や未対応形式は `CartridgeError` です。
-- [バンク制御](../../src/cartridge/mapper.rs) は ROM-only、MBC1、MBC2、MBC3、MBC5、カメラに対応します。ROM の読み出しは範囲を確認し、欠けた部分を `0xFF` とします。1 MiB の MBC1 でバンク 16 にも同じロゴがあれば MBC1M 配線と推定します。MBC2 は外部 RAM のヘッダー設定にかかわらず 512 × 4 bit の内蔵 RAM を使います。[BatterySave](../../src/save.rs) がバッテリー RAM と [MBC3 の時計](../../src/cartridge/rtc.rs)を保存します。時計は STOP 中も含めて 1,048,576 M-cycles で 1 秒進みます。停止ビットがなければ、復元時に保存後の経過秒を加算します。ホスト時計が戻っても負の時間は加えません。
+- [バンク制御](../../src/cartridge/mapper.rs) は ROM-only、MBC1、MBC2、MBC3、MBC5、カメラに対応します。ROM の読み出しは範囲を確認し、欠けた部分を `0xFF` とします。1 MiB の MBC1 でバンク 16 にも同じロゴがあれば MBC1M 配線と推定します。MBC2 は外部 RAM のヘッダー設定にかかわらず 512 × 4 bit の内蔵 RAM を使います。[BatterySave](../../src/save.rs) がバッテリー RAM と [MBC3 の時計](../../src/cartridge/rtc.rs)を保存します。時計は STOP 中も含めて基準クロックの 1,048,576 M-cycles で 1 秒進みます。[CGB の速度と機種判定、バッテリーとステートの違い](PLAY.md)も参照してください。停止ビットがなければ、復元時に保存後の経過秒を加算します。ホスト時計が戻っても負の時間は加えません。
 - [gameboy.rs](../../src/gameboy.rs) は CPU と Bus を所有します。Boot ROM は実行せず、DMG の起動後を想定したレジスタ値と `PC=0x0100` から開始します。
 
 ## 命令と時間
@@ -61,7 +61,7 @@ DMG の Window は走査行の開始時に WY の一致を記録し、WX−7 か
 
 [診断処理](../../src/rom_test.rs)は `Step::serial_start`（開始時の SB）と `Step::serial_bit`（送信線の値）を区別します。転送中に再開始された不完全なバイトは合否に使いません。
 
-[step_linked](../../src/link.rs) は経過時間が短い本体を進め、両端がシフト前の信号を参照します。`Printer::step` はプリンタ初期化に対応します。通信端子とは別に、`Cartridge::set_camera_frame` でセンサー処理後の輝度 128×112 画素を渡し、`Cartridge::rumble_on` で MBC5 の振動信号を取得できます。
+[step_linked](../../src/link.rs) は経過時間が短い本体を進め、両端がシフト前の信号を参照します。`Printer::step` は初期化・画像データ（RLE を含む）・印刷・状態応答を処理し、`take_page` でグレースケール画像を渡します。物理出力は [SDL 側](../../src/window/devices.rs) で明示指定した場合に限ります。通信端子とは別に、`Cartridge::set_camera_frame` でセンサー処理後の輝度 128×112 画素を渡し、`Cartridge::rumble_on` で MBC5 の振動信号を取得できます。
 
 ## 音声と精度の限界
 

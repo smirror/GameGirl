@@ -2,9 +2,9 @@ use crate::bus::Bus;
 use crate::cartridge::Cartridge;
 use crate::cpu::{Cpu, UnsupportedOpcode};
 use crate::ppu::Frame;
-use crate::Button;
+use crate::{Button, ColorFrame};
 
-/// A headless DMG machine. Host I/O and ROM-specific stop conditions live outside it.
+/// A headless DMG or CGB machine. Host I/O and ROM-specific stop conditions live outside it.
 pub struct GameBoy {
     cpu: Cpu,
     bus: Bus,
@@ -23,12 +23,31 @@ pub struct Step {
     pub serial_bit: Option<bool>,
 }
 
+crate::state::fields!(GameBoy { cpu, bus });
+
 impl GameBoy {
+    /// Use native CGB mode for dual-mode and CGB-only cartridge headers.
     pub fn new(cartridge: Cartridge) -> Self {
-        Self {
-            cpu: Cpu::after_boot(cartridge.header.header_checksum),
-            bus: Bus::new(cartridge),
-        }
+        Self::from_bus(Bus::new(cartridge))
+    }
+
+    /// Force DMG hardware, even for cartridges supporting both models.
+    pub fn new_dmg(cartridge: Cartridge) -> Self {
+        Self::from_bus(Bus::with_model(cartridge, false))
+    }
+
+    /// Force native CGB hardware regardless of the header.
+    pub fn new_cgb(cartridge: Cartridge) -> Self {
+        Self::from_bus(Bus::with_model(cartridge, true))
+    }
+
+    fn from_bus(bus: Bus) -> Self {
+        let cpu = if bus.color_frame().is_some() {
+            Cpu::after_cgb_boot()
+        } else {
+            Cpu::after_boot(bus.cartridge().header.header_checksum)
+        };
+        Self { cpu, bus }
     }
 
     pub fn cpu(&self) -> &Cpu {
@@ -50,11 +69,22 @@ impl GameBoy {
         self.bus.frame()
     }
 
+    /// Last complete BGR555 LCD frame (red in the low five bits), only on CGB.
+    pub fn color_frame(&self) -> Option<&ColorFrame> {
+        self.bus.color_frame()
+    }
+
     /// Change a physical button between CPU steps without advancing time.
     pub fn set_button(&mut self, button: Button, pressed: bool) {
         self.bus.set_button(button, pressed);
     }
 
+    /// Elapsed normal-speed M-cycles for host pacing, including DMA and STOP.
+    pub fn base_m_cycles(&self) -> u64 {
+        self.bus.base_m_cycles
+    }
+
+    /// Elapsed CPU M-cycles, counted at the currently selected speed.
     pub fn m_cycles(&self) -> u64 {
         self.bus.m_cycles
     }

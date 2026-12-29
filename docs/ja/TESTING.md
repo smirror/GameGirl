@@ -79,6 +79,10 @@ cargo test --features window window
 
 `cargo test --features window keyboard_events` では SDL のイベントを表示側の処理に直接渡し、キーリピートとフォーカス喪失も検証します。物理キーや OS のイベント配送は対象外です。
 
+## DMG・CGB のゲームと再開
+
+[検証したゲームの版・操作手順と実機確認の方法](PLAY.md)を参照してください。`cargo test --test cgb --test states --test device_roms` は機種別のタイミング、復元と周辺機器のコア試験です。`cargo test --all-features --test cli` は SDL のダミードライバーを使い、実機なしで別プロセスからの復元、設定の再読込、不正なファイルの保全を試します。
+
 ## DMG の互換性と周辺機器
 
 リポジトリ直下で実行します。ROM を読み込めたことと、合格信号を受け取ったことは区別します。
