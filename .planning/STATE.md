@@ -16,7 +16,7 @@ Current Phase: 18
 
 [Phase 18 まで完了](ROADMAP.md#phase-18-device-simulation)。[DMG 互換性](../docs/ja/TESTING.md#dmg-の互換性と周辺機器)・[実ゲームの操作と再開](../docs/ja/TESTING.md#実ゲームと再開)・[周辺機器の模擬試験](../docs/ja/TESTING.md#周辺機器の模擬試験)を参照。物理的な振動・撮影・紙への出力は未確認。
 
-Last activity: 2026-12-29 - [GAME GIRL ロゴと Crystal](../docs/ja/PLAY.md#起動時のイントロ)を追加。Mac のアプリ録画 3 回で合流と第 2 音の差は最大 12.0 ms。実スピーカーの遅延と物理パッドは未確認。
+Last activity: 2026-12-29 - [Advance 用の Affine 起動プレビュー](../docs/ja/PLAY.md#advance-版の起動画面を試す)を追加。DMG・CGB の通常起動とは別の実行例。GBA の ROM 実行や実機試験は対象外。
 
 ### Quick Tasks Completed
 
@@ -26,3 +26,4 @@ Last activity: 2026-12-29 - [GAME GIRL ロゴと Crystal](../docs/ja/PLAY.md#起
 | 261229-mm3 | 混速リンクと長い GDMA の修正、ROM・保存・SDL 処理の整理 | 2026-12-29 | `e29fecb`・`08553d7`・`2362aab` | [回帰試験](../tests/link.rs) |
 | 261229-o58 | 2 画面ローカル通信、入力とセーブの分離、ペア復元、通信デモ | 2026-12-29 | `32548cf` | [通信の回帰試験](../docs/ja/TESTING.md#通信の回帰試験) |
 | 261229-okx | DMG・CGB 共通の起動演出と省略操作、音声同期とゲーム状態の検証 | 2026-12-29 | `d826819` | [起動演出の回帰試験](../src/window/intro/tests.rs) |
+| 261229-p8t | Advance の Affine 演出と Crystal 完成音の単独プレビュー、全 138 フレームの照合 | 2026-12-29 | `96ac111` | [プレビュー](../examples/advance_intro/main.rs) |
