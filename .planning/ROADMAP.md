@@ -1,6 +1,6 @@
 # GameGirl 開発ロードマップ
 
-初代 Game Boy（DMG）の ROM を、**実行結果 → 割り込みからの復帰 → 映像メモリの内容** の順で確かめる。CPU 全命令の完成を待たず、各 ROM に必要な命令を正しいフラグと所要時間のテスト付きで増やす。
+初代 Game Boy（DMG）の ROM を、**実行結果 → 割り込みからの復帰 → 映像メモリの内容 → 描画と入力** の順で確かめる。CPU 全命令の完成を待たず、各 ROM に必要な命令を正しいフラグと所要時間のテスト付きで増やす。
 
 [設計方針](PROJECT.md) · [合格条件と要件 ID](REQUIREMENTS.md) · [次の作業](STATE.md)
 
@@ -16,12 +16,15 @@
 
 - [x] **Phase 5: DMG background** — 背景を 160×144 のバッファに描き、[期待画像](../tests/fixtures/hello-world.pgm)と照合して [SDL2 のウィンドウ](../src/window.rs)に表示する。
 
+## v1.2 — 操作できる DMG
+
+- [x] **Phase 6: Window, sprites and Joypad** — [診断 ROM](../roms/joypad/joypad.asm) が入力を読み、Window とスプライトの合成結果を[全画面で検証](../tests/joypad_rom.rs)する。
+
 <details>
-<summary>その先：操作と互換性は別々に進める</summary>
+<summary>その先の互換性と周辺機器</summary>
 
 | 目標 | 実装と確認方法 |
 | --- | --- |
-| 操作できる DMG | [OAM DMA](../src/dma.rs) の転送と開始・再開始タイミングは検証済み。Window、スプライトの優先順位と行制限、Joypad と入力割り込みを実装し、ROM-only のソフトで入力に応じた画面変化を確認する。 |
 | CPU の互換性 | MBC1 で [cpu_instrs](../roms/blargg-gb-tests/cpu_instrs/) の全 11 項目と [instr_timing](../roms/blargg-gb-tests/instr_timing/) のシリアル出力を検証済み。STOP、割り込み受付中の競合、実機の起動タイミングは別に検証する。 |
 | 通信・周辺機器 | [接続口の設計比較](../docs/dmg_core_design.md)をもとに、未接続、2 台の通信、プリンタ初期化を同じ本体で試す。カメラや振動は通信ポートではなく Cartridge 側で扱う。 |
 | セーブ | [MBC1・MBC2・振動なしの MBC5](../src/cartridge/mapper.rs) のバンク切り替えと RAM は実装済み。MBC3 / RTC とバッテリー付き RAM の永続化に対応し、再起動後の復元を確認する。 |
@@ -78,3 +81,15 @@ CGB 固有のメモリバンク、パレット、倍速動作は DMG の回帰�
 **Success Criteria**:
 1. Hello World が実際に転送した背景を 160×144 の 4 階調で描き、独立して作った期待画像と全画素を照合する。
 2. 同じバッファを整数倍でウィンドウに表示する。既定のテスト・ヘッダー表示・シリアル診断には GUI を要求しない。
+
+### Phase 6: Window, sprites and Joypad
+
+**Goal**: DMG の Window、スプライト、入力を ROM の実行でつなぐ。
+
+**Depends on**: Phase 5
+
+**Requirements**: [WIN-01, OBJ-01, PAD-01, PAD-02]
+
+**Success Criteria**:
+1. Window と OBJ の重なり、優先順位、行制限を画素で確認する。
+2. キー入力を本体のボタンに変換し、ROM-only の診断 ROM で JOYP の選択、割り込み、画面変化まで再現する。

@@ -51,6 +51,8 @@ Only the `window` feature links SDL2. Install SDL2 development files first (Home
 cargo run --release --features window -- --window roms/hello-world/hello-world.gb
 ```
 
+Try `roms/joypad/joypad.gb` instead of Hello World for a button display. Arrows control the D-pad, Z/X are A/B, Backspace is Select, and Enter is Start. Losing focus releases all buttons.
+
 Escape or closing the window exits. An optional positive `[max-frames]` after the path bounds the run by frame periods (17,556 M-cycles each), even if the LCD is off. This is not a ROM pass/fail detector.
 
 ## Required vs Optional Settings

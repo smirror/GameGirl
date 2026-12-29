@@ -1,7 +1,7 @@
 use std::thread;
 use std::time::{Duration, Instant};
 
-use game_girl::{Frame, GameBoy, FRAME_M_CYCLES, SCREEN_HEIGHT, SCREEN_WIDTH};
+use game_girl::{Button, Frame, GameBoy, FRAME_M_CYCLES, SCREEN_HEIGHT, SCREEN_WIDTH};
 use sdl2::event::{Event, WindowEvent};
 use sdl2::keyboard::Keycode;
 use sdl2::pixels::PixelFormatEnum;
@@ -47,19 +47,52 @@ fn draw<T: RenderTarget>(
     canvas.copy(texture, None, None)
 }
 
-fn should_close(event: Event) -> bool {
-    matches!(
-        event,
+const BINDINGS: [(Keycode, Button); 8] = [
+    (Keycode::Right, Button::Right),
+    (Keycode::Left, Button::Left),
+    (Keycode::Up, Button::Up),
+    (Keycode::Down, Button::Down),
+    (Keycode::Z, Button::A),
+    (Keycode::X, Button::B),
+    (Keycode::Backspace, Button::Select),
+    (Keycode::Return, Button::Start),
+];
+
+// Return true only when the frontend should close.
+fn handle_event(gb: &mut GameBoy, event: Event) -> bool {
+    let (key, down) = match event {
         Event::Quit { .. }
-            | Event::Window {
-                win_event: WindowEvent::Close,
-                ..
+        | Event::Window {
+            win_event: WindowEvent::Close,
+            ..
+        }
+        | Event::KeyDown {
+            keycode: Some(Keycode::Escape),
+            ..
+        } => return true,
+        Event::Window {
+            win_event: WindowEvent::FocusLost,
+            ..
+        } => {
+            for (_, button) in BINDINGS {
+                gb.set_button(button, false);
             }
-            | Event::KeyDown {
-                keycode: Some(Keycode::Escape),
-                ..
-            }
-    )
+            return false;
+        }
+        Event::KeyDown {
+            keycode: Some(key),
+            repeat: false,
+            ..
+        } => (key, true),
+        Event::KeyUp {
+            keycode: Some(key), ..
+        } => (key, false),
+        _ => return false,
+    };
+    if let Some(&(_, button)) = BINDINGS.iter().find(|(k, _)| *k == key) {
+        gb.set_button(button, down);
+    }
+    false
 }
 
 pub fn run(gb: &mut GameBoy, limit: Option<u64>) -> Result<(), String> {
@@ -78,7 +111,7 @@ pub fn run(gb: &mut GameBoy, limit: Option<u64>) -> Result<(), String> {
     let mut deadline = Instant::now();
     let mut target = gb.m_cycles();
     for _ in 0..limit.unwrap_or(u64::MAX) {
-        if events.poll_iter().any(should_close) {
+        if events.poll_iter().any(|event| handle_event(gb, event)) {
             break;
         }
         // Deadlines are cumulative so the final instruction's extra cycles
@@ -132,15 +165,72 @@ mod tests {
     }
 
     #[test]
-    fn quit_and_escape_close_the_view() {
-        assert!(should_close(Event::Quit { timestamp: 0 }));
-        assert!(should_close(Event::KeyDown {
+    fn keyboard_events_reach_the_rom_and_focus_loss_releases_every_key() {
+        let mut gb = GameBoy::new(load_cartridge_file("roms/joypad/joypad.gb").unwrap());
+        let advance = |gb: &mut GameBoy, periods| {
+            let target = gb.m_cycles() + FRAME_M_CYCLES * periods;
+            while gb.m_cycles() < target {
+                gb.step().unwrap();
+            }
+        };
+        let press = |key, repeat| Event::KeyDown {
             timestamp: 0,
             window_id: 0,
-            keycode: Some(Keycode::Escape),
+            keycode: Some(key),
             scancode: None,
             keymod: sdl2::keyboard::Mod::NOMOD,
-            repeat: false,
-        }));
+            repeat,
+        };
+        advance(&mut gb, 8);
+        let idle = *gb.frame();
+        for key in [Keycode::Z, Keycode::Up, Keycode::Return] {
+            assert!(!handle_event(&mut gb, press(key, false)));
+        }
+        assert!(!handle_event(&mut gb, press(Keycode::X, true)));
+        advance(&mut gb, 2);
+        assert_eq!(gb.bus().read8(0xC000), 0x94);
+        assert_ne!(gb.frame()[56][128], idle[56][128]);
+        assert!(!handle_event(
+            &mut gb,
+            Event::KeyUp {
+                timestamp: 0,
+                window_id: 0,
+                keycode: Some(Keycode::Z),
+                scancode: None,
+                keymod: sdl2::keyboard::Mod::NOMOD,
+                repeat: false,
+            }
+        ));
+        advance(&mut gb, 2);
+        assert_eq!(gb.bus().read8(0xC000), 0x84);
+        assert_eq!(gb.frame()[56][128], idle[56][128]);
+        assert!(!handle_event(
+            &mut gb,
+            Event::Window {
+                timestamp: 0,
+                window_id: 0,
+                win_event: WindowEvent::FocusLost,
+            }
+        ));
+        advance(&mut gb, 2);
+        assert_eq!(gb.bus().read8(0xC000), 0);
+        assert!(gb.frame() == &idle);
+    }
+
+    #[test]
+    fn quit_and_escape_close_the_view() {
+        let mut gb = GameBoy::new(load_cartridge_file("roms/hello-world/hello-world.gb").unwrap());
+        assert!(handle_event(&mut gb, Event::Quit { timestamp: 0 }));
+        assert!(handle_event(
+            &mut gb,
+            Event::KeyDown {
+                timestamp: 0,
+                window_id: 0,
+                keycode: Some(Keycode::Escape),
+                scancode: None,
+                keymod: sdl2::keyboard::Mod::NOMOD,
+                repeat: false,
+            }
+        ));
     }
 }

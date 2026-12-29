@@ -34,11 +34,15 @@ The [Bus](../src/bus.rs) advances one M-cycle per CPU read, write or idle cycle.
 
 The [PPU](../src/ppu.rs) owns LCDC, STAT, LY, LYC, VRAM and OAM. Every M-cycle advances four dots. A 456-dot line uses 80 dots for OAM scan and a fixed 172 for transfer, then HBlank. CPU access to OAM is blocked in modes 2 and 3; VRAM is blocked only in mode 3. VBlank starts at line 144 of 154. Enabled STAT sources share one rising edge detector. Turning the LCD off resets the scan but preserves memory.
 
-## Background output
+## LCD output and input
 
 At the end of each visible transfer the [background renderer](../src/ppu/background.rs) samples LCDC, SCX, SCY, BGP and VRAM. It wraps the viewport on the 256×256 background, decodes the two tile bitplanes and writes palette shades into one row of the drawing buffer. VBlank swaps the two buffers. LCD off clears the display to white; the first scan after restart stays blank.
 
 `GameBoy::frame()` borrows the last complete `[[u8; 160]; 144]`, from lightest (0) to darkest (3). `Step::frame_ready` reports entry into VBlank independently of interrupt handling. The optional [SDL2 frontend](../src/window.rs) maps shades to RGB and scales by four with nearest-neighbor sampling. It polls events every 17,556 M-cycles even while the LCD is off. Only the frontend uses host time.
+
+The DMG Window replaces the background starting at WX−7. A WY match is latched at the start of a line; only visible Window lines advance its internal row. [Sprites](../src/ppu/sprites.rs) use a mode-2 snapshot of OAM. The first ten Y matches compete by smaller X, then OAM order. Color zero is transparent. The winner's behind-BG flag tests the raw background or Window color number, not the mapped shade.
+
+`GameBoy::set_button` changes the [Joypad](../src/joypad.rs) without advancing the clock. Writes to FF00 select active-low rows. Either a button press or a change of selection can pull a previously high input line low and set IF.4. Keyboard mapping and releasing keys on focus loss belong to SDL, not the emulated device.
 
 ## OAM DMA
 
@@ -50,4 +54,4 @@ Writing FF46 selects a source page for [DMA](../src/dma.rs). After one setup M-c
 
 The [diagnostic runner](../src/rom_test.rs) distinguishes `Step::serial_start` (SB at the request) from `Step::serial_bit` (the output line). Restarting a partial transfer discards its incomplete byte.
 
-The renderer does not yet model the hardware window layer, sprites, mid-scanline register changes or variable transfer time. Boot clock phase, first-line timing on restart and linked-machine scheduling are also approximate or not implemented. See [testing](TESTING.md) and the [design study](dmg_core_design.md).
+The renderer does not yet model individual OAM scan dots, mid-scanline register changes, special WX glitches or variable transfer time. Boot clock phase, first-line timing on restart and linked-machine scheduling are also approximate or not implemented. See [testing](TESTING.md) and the [design study](dmg_core_design.md).

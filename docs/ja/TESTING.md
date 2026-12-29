@@ -73,6 +73,12 @@ cargo test --features window window
 
 2 行目だけ SDL2 が必要です。ソフトウェア描画の出力 640×576 画素を期待画像の 4 倍拡大と照合し、SDL のダミードライバで CLI を 5 フレーム分起動して終了を確認します。実際のウィンドウは[設定方法](CONFIGURATION.md)を参照してください。
 
+## 入力診断 ROM
+
+`cargo test --test joypad_rom` は [ROM-only の診断プログラム](../../roms/joypad/joypad.asm)を実行します。Joypad 割り込みで C001 の回数を増やし、VBlank 割り込みで JOYP の 2 行を C000 に保存して OAM のパレットを切り替えます。Window の区切り線と、8 個のボタンを押すと対応する 8×8 画素だけが反転し、解放で元に戻ることを全画面で照合します。右と A は入力線を共有するため、同時に押しても立ち下がりは 1 回です。ブート後から実行する ROM で、シリアル合否判定には使いません。
+
+`cargo test --features window keyboard_events` では SDL のイベントを表示側の処理に直接渡し、キーリピートとフォーカス喪失も検証します。物理キーや OS のイベント配送は対象外です。
+
 ## 新しいテストを書くとき
 
 - pure module のテストは同じ source file の `#[cfg(test)] mod tests` に置きます。

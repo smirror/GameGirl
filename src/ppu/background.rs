@@ -1,26 +1,37 @@
-use super::Ppu;
+use super::{Ppu, SCREEN_WIDTH};
 
 impl Ppu {
     /// Sample VRAM and registers at the mode 3 -> 0 boundary. This preserves
     /// changes between lines, not changes partway through a tile fetch.
-    pub(super) fn draw_background_line(&mut self) {
-        let pixels = &mut self.drawing[usize::from(self.line)];
+    pub(super) fn draw_background_line(&mut self) -> [u8; SCREEN_WIDTH] {
+        let mut colors = [0; SCREEN_WIDTH];
+        let line = usize::from(self.line);
         if self.lcdc & 1 == 0 {
-            pixels.fill(0); // On DMG, disabling BG gives white regardless of BGP.
-            return;
+            self.drawing[line].fill(0); // Disables both BG and Window on DMG.
+            return colors;
         }
 
-        let y = usize::from(self.scy.wrapping_add(self.line));
-        let map = if self.lcdc & 0x08 == 0 {
-            0x1800
-        } else {
-            0x1C00
-        };
-        let map_row = map + (y / 8) * 32;
-        let tile_row = (y % 8) * 2;
-        for (x, pixel) in pixels.iter_mut().enumerate() {
-            let x = usize::from(self.scx.wrapping_add(x as u8));
-            let id = self.vram[map_row + x / 8];
+        let window = self.window_triggered && self.lcdc & 0x20 != 0 && self.wx <= 166;
+        for (screen_x, color) in colors.iter_mut().enumerate() {
+            let (x, y, map_bit) = if window && screen_x + 7 >= usize::from(self.wx) {
+                (
+                    screen_x + 7 - usize::from(self.wx),
+                    usize::from(self.window_line),
+                    0x40,
+                )
+            } else {
+                (
+                    usize::from(self.scx.wrapping_add(screen_x as u8)),
+                    usize::from(self.scy.wrapping_add(self.line)),
+                    0x08,
+                )
+            };
+            let map = if self.lcdc & map_bit == 0 {
+                0x1800
+            } else {
+                0x1C00
+            };
+            let id = self.vram[map + (y / 8) * 32 + x / 8];
             // LCDC.4 selects unsigned indices from $8000 or signed indices
             // relative to $9000. Both modes share the tiles at $8800-$8FFF.
             let tile = if self.lcdc & 0x10 != 0 {
@@ -28,13 +39,14 @@ impl Ppu {
             } else {
                 (256 + i16::from(id as i8)) as usize
             };
-            let offset = tile * 16 + tile_row;
-            let bit = 7 - x % 8;
-            let lo = (self.vram[offset] >> bit) & 1;
-            let hi = (self.vram[offset + 1] >> bit) & 1;
-            let color = (hi << 1) | lo;
-            *pixel = (self.bgp >> (color * 2)) & 3;
+            *color = self.tile_color(tile, x, y);
+            self.drawing[line][screen_x] = (self.bgp >> (*color * 2)) & 3;
         }
+        // Only lines containing visible Window pixels consume a map row.
+        if window {
+            self.window_line += 1;
+        }
+        colors
     }
 }
 
@@ -102,6 +114,62 @@ mod tests {
         ppu.draw_background_line();
         assert_eq!(ppu.drawing[0][..2], [1, 2]);
         assert_eq!(ppu.drawing[1][..2], [3, 0]);
+    }
+
+    #[test]
+    fn window_origin_clips_at_both_edges_and_ignores_bg_scroll() {
+        let mut ppu = Ppu::after_boot();
+        ppu.write(0xFF40, 0xF1);
+        ppu.write(0xFF47, 0xE4);
+        ppu.write(0xFF42, 31);
+        ppu.write(0xFF43, 128);
+        ppu.write(0x9C00, 1);
+        ppu.write(0x8010, 0x81);
+        ppu.window_triggered = true;
+        for (wx, x) in [(0, 0), (7, 0), (10, 3), (166, 159)] {
+            ppu.window_line = 0;
+            ppu.write(0xFF4B, wx);
+            let colors = ppu.draw_background_line();
+            assert_eq!(colors[x], 1);
+            assert!(colors[..x].iter().all(|&c| c == 0));
+        }
+        ppu.window_line = 0;
+        ppu.write(0xFF4B, 167);
+        assert_eq!(ppu.draw_background_line(), [0; SCREEN_WIDTH]);
+        assert_eq!(ppu.window_line, 0);
+    }
+
+    #[test]
+    fn window_latches_wy_pauses_when_hidden_and_resets_next_frame() {
+        let mut ppu = Ppu::after_boot();
+        ppu.write(0xFF40, 0xB9); // Low Window map, high BG map.
+        ppu.write(0xFF4A, 1);
+        ppu.write(0xFF4B, 7);
+        ppu.write(0xFF47, 0xE4);
+        ppu.write(0x9800, 1);
+        ppu.write(0x8010, 0x80);
+        ppu.write(0x8013, 0x80);
+        for _ in 0..(2 * 114) {
+            ppu.tick();
+        }
+        assert_eq!(ppu.drawing[0][0], 0);
+        assert_eq!(ppu.drawing[1][0], 1);
+        ppu.write(0xFF4A, 100); // Changing WY does not cancel the latch.
+        ppu.write(0xFF40, 0x99);
+        for _ in 0..114 {
+            ppu.tick();
+        }
+        assert_eq!(ppu.window_line, 1);
+        ppu.write(0xFF40, 0xB9);
+        for _ in 0..114 {
+            ppu.tick();
+        }
+        assert_eq!(ppu.drawing[3][0], 2);
+        for _ in 4 * 114..FRAME_M_CYCLES + 63 {
+            ppu.tick();
+        }
+        assert_eq!(ppu.window_line, 0);
+        assert_eq!(ppu.drawing[0][0], 0);
     }
 
     #[test]

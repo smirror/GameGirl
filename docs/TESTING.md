@@ -36,6 +36,12 @@ cargo test --features window window
 
 Only the second command needs SDL2. It checks all 640×576 RGB pixels using a software surface and runs the CLI for five periods using SDL's dummy driver. It does not need a desktop. For a visible window, see [configuration](CONFIGURATION.md).
 
+## Joypad ROM
+
+`cargo test --test joypad_rom` executes the bundled [ROM-only program](../roms/joypad/joypad.asm). Its Joypad ISR increments C001; its VBlank ISR reads both P1 rows into C000 and updates the OAM palette bits. Tests check the Window separator, all eight 8×8 keycaps and the complete frame after each press and release. Right and A share one line: both can be held while generating only one falling edge. The ROM starts after boot and is not a serial pass/fail test.
+
+`cargo test --features window keyboard_events` injects SDL events, including repeat and focus loss, into the same frontend handler without a desktop. This does not test physical keys or OS focus delivery.
+
 ## Running Tests
 
 Run everything:

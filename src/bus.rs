@@ -1,5 +1,6 @@
 use crate::cartridge::Cartridge;
 use crate::dma::OamDma;
+use crate::joypad::{Button, Joypad};
 use crate::ppu::{Frame, Ppu, VBLANK};
 use crate::serial::Serial;
 use crate::timer::Timer;
@@ -19,6 +20,7 @@ pub struct Bus {
     hram: [u8; HRAM_SIZE],
     interrupt_enable: u8,
     interrupt_flags: u8,
+    joypad: Joypad,
     timer: Timer,
     serial: Serial,
     pub(crate) m_cycles: u64,
@@ -39,6 +41,7 @@ impl Bus {
             hram: [0; HRAM_SIZE],
             interrupt_enable: 0,
             interrupt_flags: 1, // VBlank pending at DMG entry; IE and IME are off.
+            joypad: Joypad::default(),
             timer: Timer::after_boot(),
             serial: Serial::default(),
             m_cycles: 0,
@@ -50,6 +53,12 @@ impl Bus {
 
     pub(crate) fn frame(&self) -> &Frame {
         self.ppu.frame()
+    }
+
+    pub(crate) fn set_button(&mut self, button: Button, pressed: bool) {
+        if self.joypad.set(button, pressed) {
+            self.interrupt_flags |= 1 << 4;
+        }
     }
 
     pub(crate) fn pending_interrupts(&self) -> u8 {
@@ -128,15 +137,18 @@ impl Bus {
             0xA000..=0xBFFF => self.cartridge.read_ram(addr),
             0xC000..=0xDFFF => self.wram[wram_index(addr)],
             0xE000..=0xFDFF => self.wram[echo_wram_index(addr)],
-            0x8000..=0x9FFF | 0xFE00..=0xFE9F | 0xFF40..=0xFF45 | 0xFF47 => self.ppu.read(addr),
+            0x8000..=0x9FFF | 0xFE00..=0xFE9F | 0xFF40..=0xFF45 | 0xFF47..=0xFF4B => {
+                self.ppu.read(addr)
+            }
             0xFEA0..=0xFEFF => 0xFF,
+            0xFF00 => self.joypad.read(),
             0xFF01 => self.serial.data(),
             0xFF02 => self.serial.control(),
             0xFF04..=0xFF07 => self.timer.read(addr),
             0xFF0F => self.interrupt_flags | 0xE0,
             0xFF46 => self.dma.page(),
             0xFF4D => 0xFF, // KEY1 (CPU speed switch) exists only on CGB.
-            0xFF00..=0xFF7F => self.io_registers[io_index(addr)],
+            0xFF03..=0xFF7F => self.io_registers[io_index(addr)],
             0xFF80..=0xFFFE => self.hram[hram_index(addr)],
             0xFFFF => self.interrupt_enable,
         }
@@ -151,10 +163,15 @@ impl Bus {
             0xA000..=0xBFFF => self.cartridge.write_ram(addr, value),
             0xC000..=0xDFFF => self.wram[wram_index(addr)] = value,
             0xE000..=0xFDFF => self.wram[echo_wram_index(addr)] = value,
-            0x8000..=0x9FFF | 0xFE00..=0xFE9F | 0xFF40..=0xFF45 | 0xFF47 => {
+            0x8000..=0x9FFF | 0xFE00..=0xFE9F | 0xFF40..=0xFF45 | 0xFF47..=0xFF4B => {
                 self.interrupt_flags |= self.ppu.write(addr, value);
             }
             0xFEA0..=0xFEFF => {}
+            0xFF00 => {
+                if self.joypad.write(value) {
+                    self.interrupt_flags |= 1 << 4;
+                }
+            }
             0xFF01 => self.serial.set_data(value),
             0xFF02 => {
                 self.serial.set_control(value);
@@ -166,7 +183,7 @@ impl Bus {
             0xFF0F => self.interrupt_flags = value & 0x1F,
             0xFF46 => self.dma.start(value),
             0xFF4D => {}
-            0xFF00..=0xFF7F => self.io_registers[io_index(addr)] = value,
+            0xFF03..=0xFF7F => self.io_registers[io_index(addr)] = value,
             0xFF80..=0xFFFE => self.hram[hram_index(addr)] = value,
             0xFFFF => self.interrupt_enable = value,
         }
@@ -248,11 +265,11 @@ mod tests {
     fn io_hram_and_ie_are_writable() {
         let mut bus = bus();
 
-        bus.write8(0xFF00, 0x12);
+        bus.write8(0xFF03, 0x12);
         bus.write8(0xFF80, 0x34);
         bus.write8(0xFFFF, 0x56);
 
-        assert_eq!(bus.read8(0xFF00), 0x12);
+        assert_eq!(bus.read8(0xFF03), 0x12);
         assert_eq!(bus.read8(0xFF80), 0x34);
         assert_eq!(bus.read8(0xFFFF), 0x56);
     }
@@ -390,6 +407,25 @@ mod tests {
         bus.write8(0xFF41, 0x40);
         bus.write8(0xFF45, 144);
         assert_eq!(bus.read8(0xFF0F), 0xE2);
+    }
+
+    #[test]
+    fn joypad_edges_merge_into_if_even_when_ie_is_clear() {
+        let mut bus = bus();
+        bus.write8(0xFF00, 0x30);
+        bus.write8(0xFF0F, 4);
+        bus.set_button(Button::A, true);
+        assert_eq!(bus.read8(0xFF0F), 0xE4);
+        bus.write8(0xFF00, 0x10);
+        assert_eq!(bus.read8(0xFF00), 0xDE);
+        assert_eq!(bus.read8(0xFF0F), 0xF4);
+        bus.write8(0xFF0F, 0);
+        bus.set_button(Button::A, true);
+        bus.set_button(Button::A, false);
+        assert_eq!(bus.read8(0xFF0F), 0xE0);
+        bus.set_button(Button::A, true);
+        assert_eq!(bus.read8(0xFF0F), 0xF0);
+        assert_eq!(bus.m_cycles, 0);
     }
 
     #[test]

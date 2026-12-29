@@ -1,7 +1,8 @@
-//! DMG LCD timing and scanline background rendering. No pixel FIFO yet:
+//! DMG LCD timing and scanline rendering. No pixel FIFO yet:
 //! mode 3 takes a fixed 172 dots, without scroll, window or sprite penalties.
 
 mod background;
+mod sprites;
 
 pub const SCREEN_WIDTH: usize = 160;
 pub const SCREEN_HEIGHT: usize = 144;
@@ -32,6 +33,12 @@ pub(crate) struct Ppu {
     scy: u8,
     scx: u8,
     bgp: u8,
+    obp: [u8; 2],
+    wx: u8,
+    wy: u8,
+    window_triggered: bool,
+    window_line: u8,
+    sprites: sprites::LineSprites,
     drawing: Box<Frame>,
     displayed: Box<Frame>,
     blank_first_frame: bool,
@@ -51,6 +58,12 @@ impl Ppu {
             scy: 0,
             scx: 0,
             bgp: 0xFC,
+            obp: [0xFF; 2],
+            wx: 0,
+            wy: 0,
+            window_triggered: false,
+            window_line: 0,
+            sprites: sprites::LineSprites::default(),
             drawing: Box::new([[0; SCREEN_WIDTH]; SCREEN_HEIGHT]),
             displayed: Box::new([[0; SCREEN_WIDTH]; SCREEN_HEIGHT]),
             blank_first_frame: false,
@@ -119,9 +132,24 @@ impl Ppu {
             return 0;
         }
         let mut requests = 0;
+        if self.dot == 0 && self.line < VISIBLE_LINES {
+            if self.line == 0 {
+                self.window_triggered = false;
+                self.window_line = 0;
+            }
+            // WY is compared at the start of a scanline, independently of WX.
+            self.window_triggered |= self.line == self.wy;
+        }
         self.dot += 4;
-        if self.dot == HBLANK_START && self.line < VISIBLE_LINES && !self.blank_first_frame {
-            self.draw_background_line();
+        if self.line < VISIBLE_LINES && !self.blank_first_frame {
+            if self.dot == 80 {
+                self.sprites.scan(&self.oam, self.line, self.lcdc);
+            } else if self.dot == HBLANK_START {
+                let colors = self.draw_background_line();
+                if self.lcdc & 2 != 0 {
+                    self.draw_sprites(&colors);
+                }
+            }
         }
         if self.dot == DOTS_PER_LINE {
             self.dot = 0;
@@ -153,6 +181,10 @@ impl Ppu {
             0xFF44 => self.ly(),
             0xFF45 => self.lyc,
             0xFF47 => self.bgp,
+            0xFF48 => self.obp[0],
+            0xFF49 => self.obp[1],
+            0xFF4A => self.wy,
+            0xFF4B => self.wx,
             _ => 0xFF,
         }
     }
@@ -160,6 +192,13 @@ impl Ppu {
     // Only the CPU's OAM port is gated by modes 2 and 3.
     pub(crate) fn dma_write(&mut self, offset: u8, value: u8) {
         self.oam[usize::from(offset)] = value;
+    }
+
+    // Both BG/Window and OBJ store a row as two bitplanes, MSB first.
+    fn tile_color(&self, tile: usize, x: usize, y: usize) -> u8 {
+        let offset = tile * 16 + (y % 8) * 2;
+        let bit = 7 - x % 8;
+        ((self.vram[offset] >> bit) & 1) | (((self.vram[offset + 1] >> bit) & 1) << 1)
     }
 
     fn oam_accessible(&self) -> bool {
@@ -191,6 +230,10 @@ impl Ppu {
             0xFF43 => self.scx = value,
             0xFF45 => self.lyc = value,
             0xFF47 => self.bgp = value,
+            0xFF48 => self.obp[0] = value,
+            0xFF49 => self.obp[1] = value,
+            0xFF4A => self.wy = value,
+            0xFF4B => self.wx = value,
             _ => return 0, // Blocked memory access or read-only LY.
         }
         self.update_stat()

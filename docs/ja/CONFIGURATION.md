@@ -51,6 +51,8 @@ sdl2 = { version = "0.38", optional = true, default-features = false }
 cargo run --release --features window -- --window roms/hello-world/hello-world.gb
 ```
 
+ROM を `roms/joypad/joypad.gb` に替えるとボタンの反応を確認できます。矢印キーが十字キー、Z / X が A / B、Backspace が SELECT、Enter が START です。フォーカスを外すと全ボタンを解放します。
+
 Esc キーかウィンドウを閉じる操作で終了します。ROM パスの後に正の整数で `[上限フレーム数]` を指定すると、LCD 停止中も 17,556 M-cycles を 1 フレーム分として数え、その期間で自動終了します。合否の判定はしません。
 
 ## 必須設定と任意設定

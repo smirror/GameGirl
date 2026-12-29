@@ -2,6 +2,7 @@ use crate::bus::Bus;
 use crate::cartridge::Cartridge;
 use crate::cpu::{Cpu, UnsupportedOpcode};
 use crate::ppu::Frame;
+use crate::Button;
 
 /// A headless DMG machine. Host I/O and ROM-specific stop conditions live outside it.
 pub struct GameBoy {
@@ -42,6 +43,11 @@ impl GameBoy {
     /// The display goes white immediately when the ROM disables the LCD.
     pub fn frame(&self) -> &Frame {
         self.bus.frame()
+    }
+
+    /// Change a physical button between CPU steps without advancing time.
+    pub fn set_button(&mut self, button: Button, pressed: bool) {
+        self.bus.set_button(button, pressed);
     }
 
     pub fn m_cycles(&self) -> u64 {
