@@ -2,63 +2,40 @@ name: Rust
 
 on:
   push:
-    branches: [ "main" ]
-    paths:
-      - "src/**/*.rs"
+    branches: [main]
   pull_request:
-    branches: [ "main" ]
-    paths:
-      - "src/**/*.rs"
 
-env:
-  CARGO_TERM_COLOR: always
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
-
     runs-on: ubuntu-latest
-
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-
-      - name: Format code
-        run: |
-          cargo fmt --all
-
-      - name: push changes
-        id: push-changes
-        if: steps.git-check.outputs.modified == 'true'
-        run: |
-          git remote set-url origin https://x-access-token:${{secrets.GITHUB_TOKEN}}@github.com/${{github.repository}}
-          git config --global user.email "23025996+${GITHUB_ACTOR}@users.noreply.github.com"
-          git config --global user.name "${GITHUB_ACTOR}"
-          git config pull.rebase true
-          if (git diff --shortstat | grep '[0-9]'); then \
-            git add .; \
-            git commit -m "Automated Cargo fmt changes"; \
-            git pull origin ${{github.event.pull_request.head.ref}}; \
-            git push origin HEAD:${{github.event.pull_request.head.ref}}
-          fi
-
-      - name: clippy
-        uses: actions-rs/cargo@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          command: clippy
-
-      - name: Run tests
-        run: cargo test --verbose
-
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y libsdl2-dev
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - run: cargo +stable fmt --all -- --check
+      - run: cargo +stable clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - run: cargo +stable test --locked --workspace --all-features
       - name: Verify ROM loading
         run: |
-          cargo build
+          cargo build --locked
           failed=0
-          while read -r rom; do
+          while IFS= read -r -d "" rom; do
             echo "Verifying $rom..."
             if ! ./target/debug/game_girl "$rom"; then
               echo "Error: Failed to load $rom"
               failed=$((failed + 1))
             fi
-          done < <(find roms -name "*.gb" -o -name "*.gbc")
+          done < <(find roms -type f \( -name "*.gb" -o -name "*.gbc" \) -print0)
           if [ $failed -ne 0 ]; then
             echo "$failed ROMs failed to load"
             exit 1
