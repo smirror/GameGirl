@@ -1,10 +1,10 @@
 # Development and CI
 
-[Getting started](GETTING-STARTED.md) · [日本語](ja/DEVELOPMENT.md)
+[Documentation](README.md) · [Getting started](GETTING-STARTED.md) · [日本語](ja/DEVELOPMENT.md)
 
 ## Local checks
 
-The [Rust 2021 crate](../Cargo.toml) uses only the standard library by default. Start with a [focused test](TESTING.md) such as `cargo test --test cli` or `cargo test --lib bus::` before and after the change.
+The [Rust crate](../Cargo.toml) uses only the standard library by default. Start with a [focused test](TESTING.md) such as `cargo test --test cli` or `cargo test --lib bus::` before and after the change.
 
 ```sh
 cargo fmt --all -- --check
@@ -26,6 +26,10 @@ Add `--release` to either test command to check optimized builds. To apply forma
 - Keep argument handling and diagnostics in the [CLI](../src/main.rs), pacing and devices in the [SDL frontend](../src/window.rs), and emulated behavior in the [library](../src/lib.rs).
 - CPU accesses and waits advance the [shared clock](ARCHITECTURE.md#instructions-and-time). Do not apply the elapsed time again in a device or the frontend.
 - Test individual hardware rules next to their implementation. Put ROM, cross-device and CLI checks in [integration tests](../tests/). For a bug fix, start with a small case that reproduces the failure.
+
+## Documentation
+
+Write the primary guide in English under `docs/` and keep its Japanese counterpart in `docs/ja/` with the same filename. Link the two pages to each other, and update both [English](README.md) and [Japanese](ja/README.md) indexes when adding a guide. Keep commands, warnings and verification limits consistent across languages.
 
 ## CI
 

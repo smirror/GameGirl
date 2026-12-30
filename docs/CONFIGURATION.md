@@ -1,6 +1,6 @@
 # Command line and saves
 
-[Getting started](GETTING-STARTED.md) · [日本語](ja/CONFIGURATION.md)
+[Documentation](README.md) · [Play guide](PLAY.md) · [日本語](ja/CONFIGURATION.md)
 
 ## Modes
 

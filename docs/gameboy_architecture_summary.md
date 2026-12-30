@@ -1,64 +1,66 @@
-# Game Boy 仕様まとめ
+# Game Boy architecture summary
 
-[参考資料](hot_to_proceed.md) から、初代 Game Boy（DMG）の実装に必要な仕様をまとめました。実装順と検証対象は[開発ロードマップ](../.planning/ROADMAP.md)を参照してください。
+[Documentation](README.md) · [日本語](ja/gameboy_architecture_summary.md)
 
-## 1. 前提
+This summary draws on the [reference materials](hot_to_proceed.md) to cover the hardware details needed to emulate the original Game Boy (DMG). See the [development roadmap](../.planning/ROADMAP.md) for implementation order and what to verify.
 
-- 実装の初期ターゲットは DMG 互換に絞るのが妥当です。
-- Game Boy は Sharp SM83 系の 8-bit CPU を中心に、RAM、PPU、Timer、Joypad などを SoC にまとめた構成です。
-- アドレス空間は 16-bit、標準クロックは 4.194304 MHz です。
-- 通常速度では 1 M-cycle = 4 T-cycle = 4 dots と考えて実装すると整理しやすいです。
+## 1. Assumptions
 
-## 2. メモリマップ
+- Focus on DMG compatibility first.
+- The Game Boy's system on a chip (SoC) combines an 8-bit Sharp SM83-family CPU with RAM, the PPU, the timer, the joypad interface, and other components.
+- The address space is 16 bits wide, and the standard clock runs at 4.194304 MHz.
+- At normal speed, use this timing relationship: 1 M-cycle = 4 T-cycles = 4 dots.
 
-DMG 実装でまず押さえるべき領域は次の通りです。
+## 2. Memory map
 
-| 範囲 | 用途 | 実装メモ |
+Start with these regions when implementing the DMG:
+
+| Range | Purpose | Implementation notes |
 | --- | --- | --- |
-| `0000-3FFF` | ROM bank 0 | 固定バンク |
-| `4000-7FFF` | switchable ROM | MBC 対応時に切り替え |
-| `8000-9FFF` | VRAM | PPU 使用中は CPU から制約あり |
-| `A000-BFFF` | External RAM | MBC ごとに有効化やバンク切り替えあり |
-| `C000-DFFF` | WRAM | 本体 RAM |
-| `E000-FDFF` | Echo RAM | `C000-DDFF` のミラー。基本は使わない前提でよい |
-| `FE00-FE9F` | OAM | Sprite 属性 |
-| `FEA0-FEFF` | unusable | 禁止領域として扱うのが安全 |
-| `FF00-FF7F` | I/O registers | Joypad, Timer, LCD, DMA, Audio など |
-| `FF80-FFFE` | HRAM | 高速ワークエリア |
-| `FFFF` | `IE` | 割り込み有効化レジスタ |
+| `0000-3FFF` | ROM bank 0 | Fixed bank |
+| `4000-7FFF` | Switchable ROM | Implement bank switching when adding memory bank controller (MBC) support |
+| `8000-9FFF` | VRAM | CPU access is restricted while the PPU uses VRAM |
+| `A000-BFFF` | External RAM | RAM enable and bank switching depend on the MBC |
+| `C000-DFFF` | WRAM | System RAM |
+| `E000-FDFF` | Echo RAM | Mirrors `C000-DDFF`; software generally avoids this region |
+| `FE00-FE9F` | OAM | Sprite attributes |
+| `FEA0-FEFF` | Unusable | Safest to treat this region as off-limits |
+| `FF00-FF7F` | I/O registers | Joypad, timer, LCD, DMA, audio, and more |
+| `FF80-FFFE` | HRAM | High-speed work area |
+| `FFFF` | `IE` | Interrupt enable register |
 
-補足:
+Additional details:
 
-- `0000-00FF` には `RST` ベクタと割り込みベクタが置かれます。
-- 割り込みベクタは `0040`, `0048`, `0050`, `0058`, `0060` です。
-- `0100-014F` はカートリッジヘッダです。エントリポイントや MBC 種別を読む必要があります。
+- `0000-00FF` contains the `RST` vectors and interrupt vectors.
+- The interrupt vectors are `0040`, `0048`, `0050`, `0058`, and `0060`.
+- `0100-014F` contains the cartridge header. Read the entry point and MBC type from this region.
 
 ## 3. CPU
 
-### 3.1. レジスタ
+### 3.1. Registers
 
-- 16-bit レジスタは `AF`, `BC`, `DE`, `HL`, `SP`, `PC` です。
-- `AF` の下位 8-bit はフラグで、意味があるのは `Z`, `N`, `H`, `C` の 4 bit だけです。
+- The 16-bit registers and register pairs are `AF`, `BC`, `DE`, `HL`, `SP`, and `PC`.
+- The low byte of `AF` holds the flags. Only four bits are meaningful: `Z`, `N`, `H`, and `C`.
 
-### 3.2. フラグ
+### 3.2. Flags
 
-- `Z`: 結果が 0 のときに立つ
-- `N`: 直前が減算系なら立つ
-- `H`: 下位 nibble の桁上がり/桁借りに使う
-- `C`: 桁上がり/桁借り、rotate/shift の繰り出しに使う
+- `Z`: Set when the result is zero.
+- `N`: Set when the preceding operation was a subtraction or a related operation.
+- `H`: Records a carry or borrow across the low nibble boundary.
+- `C`: Records a carry or borrow, or the bit shifted out by a rotate or shift.
 
-`DAA` は `N/H/C` の扱いを間違えると破綻しやすいので、初期段階から特別扱い前提で実装した方がよいです。
+Plan to handle `DAA` separately from the start. It can easily produce incorrect results if the implementation mishandles `N/H/C`.
 
-### 3.3. 命令セットの見方
+### 3.3. Instruction set
 
-- CPU は可変長命令です。
-- 命令デコードは「通常 opcode」と `CB` prefix の 2 段で考えると整理しやすいです。
-- Z80 に似ていますが別物なので、Z80 と同一視しない方が安全です。
-- オペコード表は実装時の引き当て表として有用ですが、細かな挙動は `Pan Docs` や実機準拠テストで裏取りする必要があります。
+- Instructions vary in length.
+- Use a two-stage decoder: decode the base opcode first, then decode a second opcode if the first byte is the `CB` prefix.
+- The CPU resembles the Z80, but don't assume they behave identically.
+- Use an opcode table for quick lookups during implementation. Check subtle behavior against `Pan Docs` or tests based on real hardware.
 
-### 3.4. DMG 起動直後の代表値
+### 3.4. Typical DMG post-boot values
 
-DMG の初期値として最低限固定で持ってよい値:
+For a minimal DMG implementation, you can initialize these registers to fixed values:
 
 - `PC = 0x0100`
 - `SP = 0xFFFE`
@@ -71,96 +73,94 @@ DMG の初期値として最低限固定で持ってよい値:
 - `L = 0x4D`
 - `IE = 0x00`
 
-注意:
+Some bits of `F` and some I/O registers vary by hardware generation and boot path. Stick to DMG defaults until you need to reproduce those differences precisely.
 
-- `F` の一部ビットや一部 I/O レジスタは世代や起動経路で差が出るため、厳密再現が必要になるまでは DMG 前提で揃えるのが現実的です。
+## 4. Interrupts
 
-## 4. 割り込み
+### 4.1. Basics
 
-### 4.1. 基本構造
+- `IME` is an internal CPU flag that enables or disables interrupts globally.
+- `IE` is at `FFFF`, and `IF` is at `FF0F`.
+- Interrupt priority, highest first, is `VBlank > LCD > Timer > Serial > Joypad`.
 
-- `IME` は CPU 内部フラグで、割り込み全体の許可/禁止を制御します。
-- `IE` は `FFFF`、`IF` は `FF0F` にあります。
-- 割り込み優先度は `VBlank > LCD > Timer > Serial > Joypad` です。
+### 4.2. Implementation details
 
-### 4.2. 実装上の重要点
+- When the game starts, `IME = 0`.
+- `ei` takes effect after the next instruction, not immediately.
+- When the CPU accepts an interrupt, it clears the corresponding bit in `IF`, sets `IME` to 0, pushes the current `PC` onto the stack, and jumps to the interrupt vector.
+- The entire interrupt entry sequence takes 5 M-cycles.
 
-- ゲーム開始時点では `IME = 0` です。
-- `ei` の効果は即時ではなく、1 命令遅れて反映されます。
-- 割り込み受理時は、CPU が `IF` 対象ビットを下ろし、`IME` を 0 にし、現在の `PC` を push してベクタへ飛びます。
-- 割り込み遷移全体は 5 M-cycle です。
-
-この部分は `HALT` 周りの不具合やタイミングと密結合なので、後で `mooneye` でも検証する前提で実装した方がよいです。
+Interrupt handling is closely tied to timing and `HALT` quirks. Plan to verify it with `mooneye` as well.
 
 ## 5. Timer
 
-### 5.1. レジスタ
+### 5.1. Registers
 
 - `DIV (FF04)`
 - `TIMA (FF05)`
 - `TMA (FF06)`
 - `TAC (FF07)`
 
-### 5.2. 実装の考え方
+### 5.2. Implementation approach
 
-- `DIV` は単なる独立カウンタではなく、内部 system counter の一部を見せていると考えると実装しやすいです。
-- `TAC` はその内部カウンタの特定 bit を選び、その falling edge で `TIMA` を進めます。
-- したがって、`DIV` 書き込みで counter をリセットしたときや、`TAC` の周波数選択を変えたときに即座に 1 tick 発生するケースがあります。
+- Model `DIV` as a view into the internal system counter rather than as a separate counter.
+- `TAC` selects a bit of that counter. `TIMA` increments on the falling edge of the selected bit.
+- As a result, resetting the counter by writing to `DIV` or changing the frequency selection in `TAC` can trigger an immediate tick.
 
-### 5.3. 見落としやすい挙動
+### 5.3. Easy-to-miss behavior
 
-- `TIMA` overflow 時は、その場でただちに `TMA` が入るのではなく、1 M-cycle 後に reload と `IF.Timer` 設定が起きます。
-- overflow 直後の 1 M-cycle は `TIMA == 0x00` になります。
-- この 1 M-cycle の隙間で `TIMA` / `TMA` へ書いたときの挙動は特殊です。
+- When `TIMA` overflows, it doesn't reload from `TMA` immediately. The reload and the setting of `IF.Timer` both occur 1 M-cycle later.
+- For the 1 M-cycle immediately after overflow, `TIMA == 0x00`.
+- Special rules apply to writes to `TIMA` or `TMA` during this 1 M-cycle window.
 
-Timer は後から直すと CPU テスト全体に波及するので、最初から「内部 counter ベース」で実装するのが無難です。
+Use the internal counter model from the start. Changing the timer later can affect the entire CPU test suite.
 
 ## 6. PPU
 
-### 6.1. フレーム構造
+### 6.1. Frame structure
 
-- 1 frame は 154 scanlines
-- 可視行は最初の 144 lines
-- 1 frame は 70224 dots
-- 垂直同期は約 59.7 Hz
-- 解像度は `160x144`
+- Each frame has 154 scanlines.
+- The first 144 lines are visible.
+- Each frame lasts 70,224 dots.
+- The vertical refresh rate is about 59.7 Hz.
+- The resolution is `160x144`.
 
-### 6.2. PPU mode
+### 6.2. PPU modes
 
-| Mode | 内容 | 長さ |
+| Mode | Activity | Duration |
 | --- | --- | --- |
 | `2` | OAM scan | 80 dots |
-| `3` | drawing | 172-289 dots |
+| `3` | Drawing | 172-289 dots |
 | `0` | HBlank | `376 - mode3` dots |
 | `1` | VBlank | 4560 dots |
 
-### 6.3. CPU からのアクセス制約
+### 6.3. CPU access restrictions
 
-- VRAM は Mode `0-2` でアクセス可能
-- OAM は基本的に Mode `0-1` でアクセス可能
-- Mode `3` 中は VRAM/OAM とも CPU から触れない前提でよいです
-- アクセス不可時の write は無視、read は不定値扱いです
+- The CPU can access VRAM in modes `0-2`.
+- The CPU can generally access OAM in modes `0-1`.
+- In mode `3`, treat both VRAM and OAM as inaccessible to the CPU.
+- When access is blocked, ignore writes and treat read values as undefined.
 
-この制約があるため、PPU 未実装の段階でも「今の mode に応じてメモリアクセスを拒否する」形だけ先に作っておく価値があります。
+Even before implementing the full PPU, it's worth adding logic to block memory accesses based on the current mode.
 
-### 6.4. Sprite の最低限仕様
+### 6.4. Sprite basics
 
-- OBJ は `8x8` または `8x16`
-- 同時に保持できる OBJ は最大 40
-- 1 scanline に描画できる OBJ は最大 10
+- Sprites (OBJs) are either `8x8` or `8x16` pixels.
+- OAM can hold up to 40 OBJs at a time.
+- The PPU can draw up to 10 OBJs per scanline.
 
-## 7. ソースの使い分け
+## 7. Choosing a reference
 
 - `Pan Docs`
-  - まず最優先で見る基準資料。メモリマップ、割り込み、PPU、タイマの仕様確認に使う。
+  - Check this first for the memory map, interrupts, PPU, and timer specifications.
 - `Game Boy: Complete Technical Reference`
-  - クロック、CPU コアの立ち位置、世代差、電気的な背景を確認したいときに使う。
+  - Consult this for clock timing, the CPU core's role in the system, differences between hardware generations, and electrical details.
 - `Gameboy CPU (LR35902) instruction set`
-  - opcode の一覧表として使う。命令の網羅確認に便利。
+  - Use the opcode table to check instruction coverage.
 - `Game Boy CPU Manual`
-  - 命令ごとの動作確認の補助に使う。ただし最終判断は `Pan Docs` とテスト ROM を優先する。
+  - Use this as a secondary reference for individual instructions. Give `Pan Docs` and test ROMs precedence when sources disagree.
 
-## 8. 参考元
+## 8. Sources
 
 - [Pan Docs: Memory Map](https://gbdev.io/pandocs/Memory_Map.html)
 - [Pan Docs: CPU Registers and Flags](https://gbdev.io/pandocs/CPU_Registers_and_Flags.html)

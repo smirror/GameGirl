@@ -4,7 +4,7 @@
 
 ## 変更前後の確認
 
-[Rust 2021 の Cargo プロジェクト](../../Cargo.toml)です。既定のビルドは標準ライブラリのみで動作します。まず `cargo test --test cli` や `cargo test --lib bus::` など、[変更箇所に対応するテスト](TESTING.md)で期待値を確認します。
+[Rust の Cargo プロジェクト](../../Cargo.toml)です。既定のビルドは標準ライブラリのみで動作します。まず `cargo test --test cli` や `cargo test --lib bus::` など、[変更箇所に対応するテスト](TESTING.md)で期待値を確認します。
 
 ```sh
 cargo fmt --all -- --check
@@ -26,6 +26,10 @@ cargo test --locked --workspace --all-features
 - 引数とエラー表示は [CLI](../../src/main.rs)、実時間の調整とホスト機器は [SDL2 側](../../src/window.rs)、本体の規則は[コア](../../src/lib.rs)に置きます。
 - [共通時計](ARCHITECTURE.md#命令と時間)は CPU アクセスと待機で進めます。機器や描画側で同じ時間を二度加算しません。
 - 純粋な処理は実装の近くで単体試験し、機器の連携・ROM・CLI は [統合テスト](../../tests/)で確認します。不具合修正では、まず失敗を再現できる小さな例を用意します。
+
+## ドキュメント
+
+ガイドは英語を基本とし、`docs/` に英語版、`docs/ja/` に同名の日本語版を置きます。各ページからもう一方の言語版へリンクし、新規ガイドは[英語](../README.md)と[日本語](README.md)の両方の目次に追加します。コマンド、注意事項、検証範囲は両言語で揃えてください。
 
 ## CI
 

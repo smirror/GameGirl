@@ -1,6 +1,6 @@
 # Architecture
 
-[Getting started](GETTING-STARTED.md) · [Tests](TESTING.md) · [日本語](ja/ARCHITECTURE.md)
+[Documentation](README.md) · [Tests](TESTING.md) · [日本語](ja/ARCHITECTURE.md)
 
 ## Entry points
 
@@ -61,7 +61,7 @@ The [serial port](../src/serial.rs) shifts one bit every 128 CPU M-cycles on the
 ### Link timing
 
 - `step_linked` compares elapsed time in half base M-cycles. The internal-clock endpoint determines the shift times, even at mixed CPU speeds. The separate CGB fast serial mode (SC.1) is not implemented.
-- During serial activity, GDMA yields between 16-byte blocks without resuming the CPU. This lets each `Step::serial_bit` report one edge. Older versions cannot load snapshots taken mid-GDMA. See the [regression checks](ja/TESTING.md#通信の回帰試験).
+- During serial activity, GDMA yields between 16-byte blocks without resuming the CPU. This lets each `Step::serial_bit` report one edge. Older versions cannot load snapshots taken mid-GDMA. See the [regression checks](TESTING.md#local-link).
 
 ## Sound and accuracy limits
 

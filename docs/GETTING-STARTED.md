@@ -1,6 +1,8 @@
 # GameGirl: getting started
 
-GameGirl is a Game Boy (DMG) and Game Boy Color (CGB) emulator written in Rust. [日本語ガイド](ja/README.md)
+[Documentation](README.md) · [Play guide](PLAY.md) · [日本語](ja/GETTING-STARTED.md)
+
+GameGirl is a Game Boy (DMG) and Game Boy Color (CGB) emulator written in Rust.
 
 ## Inspect a bundled ROM
 
@@ -27,7 +29,7 @@ Use ↑/↓ and Enter to open `hello-world/hello-world.gb` for the [example scre
 - Arrows: D-pad. Z/X: A/B. Backspace/Enter: Select/Start.
 - F1: browse. F5/F8: save/load one state per ROM. Esc: cancel browsing or quit.
 - For sound, add `--audio` after `--gui`. To skip the browser, use `--window` instead of `--gui` and pass a ROM file, not a directory.
-- For [two-player local link play](CONFIGURATION.md#local-link), press F2 in the initial browser, then select the left and right ROMs. You can also try the two included diagnostic programs.
+- For [two-player local link play](PLAY.md#local-link), press F2 in the initial browser, then select the left and right ROMs. You can also try the two included diagnostic programs.
 
 **Restoring a state can roll back in-game saves.** See [controls and saves](CONFIGURATION.md) before loading an older state.
 

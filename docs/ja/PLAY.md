@@ -1,6 +1,6 @@
 # ゲームを選んで再開する
 
-[日本語ガイド](README.md) · [セットアップ](GETTING-STARTED.md) · [起動オプションと保存先](CONFIGURATION.md) · [English](../CONFIGURATION.md)
+[日本語ガイド](README.md) · [セットアップ](GETTING-STARTED.md) · [起動オプションと保存先](CONFIGURATION.md) · [English](../PLAY.md)
 
 ```sh
 cargo run --release --features window -- --gui ./roms
